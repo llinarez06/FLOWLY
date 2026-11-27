@@ -1,0 +1,2898 @@
+"""Lógica de negocio de Pagos y tesorería: inventario, compras/ventas, fiscal y contabilidad."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+from collections.abc import Sequence
+from datetime import date, timedelta
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+from uuid import UUID
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.logging import log
+from app.core.storage import StorageError, build_key, get_storage
+from app.modules.audit import service as audit
+from app.modules.audit.service import Actor
+from app.modules.cases.models import Case
+from app.modules.documents.models import Document
+from app.modules.taxonomy.models import CaseCategory
+from app.modules.treasury.invoice_pdf import (
+    render_delivery_note_pdf,
+    render_fiscal_invoice_pdf,
+)
+from app.modules.treasury.models import (
+    Account,
+    AccountingMapping,
+    BankAccount,
+    BankMovement,
+    DeliveryNote,
+    FiscalConfig,
+    FiscalInvoice,
+    InventoryMovement,
+    JournalEntry,
+    JournalLine,
+    PaymentRecord,
+    Product,
+    SupplierBudget,
+    TreasuryCompany,
+    TreasuryOrder,
+)
+from app.modules.treasury.schemas import (
+    AccountCreate,
+    AccountingMappingUpsert,
+    AccountUpdate,
+    BankAccountCreate,
+    BankAccountUpdate,
+    BankMovementCreate,
+    CompanyCreate,
+    CompanyUpdate,
+    DeliveryNoteCreate,
+    DeliveryNoteUpdate,
+    FiscalConfigUpdate,
+    ManualJournalCreate,
+    OrderCreate,
+    OrderInvoiceRequest,
+    PaymentCreate,
+    ProductCreate,
+    ProductUpdate,
+    StockAdjustCreate,
+    SupplierBudgetCreate,
+    SupplierBudgetUpdate,
+)
+
+Q2 = Decimal("0.01")
+Q3 = Decimal("0.001")
+
+DEFAULT_NATURE: dict[str, str] = {
+    "activo": "deudora",
+    "gasto": "deudora",
+    "pasivo": "acreedora",
+    "patrimonio": "acreedora",
+    "ingreso": "acreedora",
+}
+
+DEFAULT_ACCOUNTS: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("1.1.01", "Caja General", "activo", "deudora", True),
+    ("1.1.02", "Bancos Nacionales", "activo", "deudora", True),
+    ("1.1.03", "Cuentas por Cobrar Clientes", "activo", "deudora", False),
+    ("1.1.04", "Inventario de Mercancías", "activo", "deudora", False),
+    ("1.1.05", "IVA Crédito Fiscal", "activo", "deudora", False),
+    ("2.1.01", "Cuentas por Pagar Proveedores", "pasivo", "acreedora", False),
+    ("2.1.02", "IVA Débito Fiscal", "pasivo", "acreedora", False),
+    ("3.1.01", "Capital Social", "patrimonio", "acreedora", False),
+    ("4.1.01", "Ingresos por Ventas", "ingreso", "acreedora", False),
+    ("5.1.01", "Costo de Ventas", "gasto", "deudora", False),
+    ("5.1.02", "Ajustes y Mermas de Inventario", "gasto", "deudora", False),
+)
+
+# proceso -> (descripcion, codigo_debe, codigo_haber, codigo_impuesto)
+DEFAULT_MAPPINGS: tuple[tuple[str, str, str, str, str | None], ...] = (
+    (
+        "compra",
+        "Compra a proveedor: ingreso a inventario, IVA crédito fiscal y cuenta por pagar",
+        "1.1.04",
+        "2.1.01",
+        "1.1.05",
+    ),
+    (
+        "pago_proveedor",
+        "Pago a proveedor: cancelación de cuenta por pagar contra banco o caja",
+        "2.1.01",
+        "1.1.02",
+        None,
+    ),
+    (
+        "venta",
+        "Venta siendo proveedor: cuenta por cobrar contra ingresos por ventas e IVA débito fiscal",
+        "1.1.03",
+        "4.1.01",
+        "2.1.02",
+    ),
+    (
+        "costo_venta",
+        "Rebaja de inventario por venta: reconocimiento de costo de ventas",
+        "5.1.01",
+        "1.1.04",
+        None,
+    ),
+    (
+        "cobro_cliente",
+        "Cobro de cliente: ingreso a banco o caja contra cuenta por cobrar",
+        "1.1.02",
+        "1.1.03",
+        None,
+    ),
+    (
+        "ajuste_inventario",
+        "Ajuste manual de inventario: variación de existencias contra ajustes y mermas",
+        "1.1.04",
+        "5.1.02",
+        None,
+    ),
+)
+
+DEFAULT_DYNAMIC_FIELDS: list[dict[str, Any]] = [
+    {
+        "key": "condicion_pago",
+        "label": "Condición de pago",
+        "type": "text",
+        "required": False,
+        "default_value": "Crédito 30 días",
+    },
+    {
+        "key": "orden_referencia",
+        "label": "Orden / Nota de entrega",
+        "type": "text",
+        "required": False,
+        "default_value": "",
+    },
+    {
+        "key": "observaciones_fiscales",
+        "label": "Observaciones fiscales",
+        "type": "text",
+        "required": False,
+        "default_value": "",
+    },
+]
+
+
+def _q2(value: Decimal | int | float) -> Decimal:
+    return Decimal(str(value)).quantize(Q2, rounding=ROUND_HALF_UP)
+
+
+def _q3(value: Decimal | int | float) -> Decimal:
+    return Decimal(str(value)).quantize(Q3, rounding=ROUND_HALF_UP)
+
+
+def ensure_defaults(db: Session, tenant_id: UUID) -> None:
+    """Inicializa plan de cuentas, mapeos contables y config fiscal por defecto (idempotente)."""
+    existing_accounts = {
+        acc.codigo: acc
+        for acc in db.execute(select(Account).where(Account.tenant_id == tenant_id)).scalars()
+    }
+    created_any = False
+    if not existing_accounts:
+        for codigo, nombre, tipo, naturaleza, es_banco in DEFAULT_ACCOUNTS:
+            acc = Account(
+                tenant_id=tenant_id,
+                codigo=codigo,
+                nombre=nombre,
+                tipo=tipo,
+                naturaleza=naturaleza,
+                es_banco_caja=es_banco,
+                moneda="VES",
+                activa=True,
+            )
+            db.add(acc)
+            existing_accounts[codigo] = acc
+        db.flush()
+        created_any = True
+
+    existing_mappings = {
+        m.proceso
+        for m in db.execute(
+            select(AccountingMapping).where(AccountingMapping.tenant_id == tenant_id)
+        ).scalars()
+    }
+    for proceso, descripcion, debe_code, haber_code, tax_code in DEFAULT_MAPPINGS:
+        if proceso in existing_mappings:
+            continue
+        c_debe = existing_accounts.get(debe_code)
+        c_haber = existing_accounts.get(haber_code)
+        if c_debe is None or c_haber is None:
+            continue
+        c_tax = existing_accounts.get(tax_code) if tax_code else None
+        db.add(
+            AccountingMapping(
+                tenant_id=tenant_id,
+                proceso=proceso,
+                descripcion=descripcion,
+                cuenta_debe_id=c_debe.id,
+                cuenta_haber_id=c_haber.id,
+                cuenta_impuesto_id=c_tax.id if c_tax else None,
+                activo=True,
+            )
+        )
+        created_any = True
+
+    cfg = db.execute(
+        select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)
+    ).scalar_one_or_none()
+    if cfg is None:
+        cfg = FiscalConfig(
+            tenant_id=tenant_id,
+            razon_social="BitConsulting Demo, C.A.",
+            rif="J-40123456-7",
+            direccion_fiscal="Av. Principal, Torre Empresarial, Piso 4, Caracas, Venezuela",
+            telefono="+58 212 555-0190",
+            prefijo_factura="FAC",
+            serie_control="00",
+            siguiente_numero=1,
+            siguiente_control=1,
+            alicuota_iva=Decimal("16.00"),
+            moneda_defecto="VES",
+            pie_legal=(
+                "Documento fiscal emitido conforme a la normativa SENIAT vigente. "
+                "Conserve este comprobante para efectos de auditoría y crédito fiscal."
+            ),
+            campos_dinamicos=list(DEFAULT_DYNAMIC_FIELDS),
+        )
+        db.add(cfg)
+        created_any = True
+
+    primary_company = (
+        db.execute(
+            select(TreasuryCompany)
+            .where(TreasuryCompany.tenant_id == tenant_id)
+            .order_by(TreasuryCompany.created_at.asc())
+        )
+        .scalars()
+        .first()
+    )
+    if primary_company is None:
+        primary_company = TreasuryCompany(
+            tenant_id=tenant_id,
+            nombre=cfg.razon_social,
+            rif=cfg.rif,
+            moneda=cfg.moneda_defecto,
+        )
+        db.add(primary_company)
+        db.flush()
+        created_any = True
+
+    has_banks = (
+        db.execute(
+            select(func.count(BankAccount.id)).where(BankAccount.tenant_id == tenant_id)
+        ).scalar_one()
+        > 0
+    )
+    if not has_banks:
+        acc_banco = existing_accounts.get("1.1.02")
+        acc_caja = existing_accounts.get("1.1.01")
+        if acc_banco:
+            db.add(
+                BankAccount(
+                    tenant_id=tenant_id,
+                    empresa_id=primary_company.id,
+                    cuenta_contable_id=acc_banco.id,
+                    banco_nombre="Banesco · Cuenta Corriente",
+                    numero_cuenta="0134-0012-34-0001234567",
+                    tipo_cuenta="corriente",
+                    titular=primary_company.nombre,
+                    moneda=cfg.moneda_defecto,
+                    saldo_inicial=Decimal("25000.00"),
+                )
+            )
+            created_any = True
+        if acc_caja:
+            db.add(
+                BankAccount(
+                    tenant_id=tenant_id,
+                    empresa_id=primary_company.id,
+                    cuenta_contable_id=acc_caja.id,
+                    banco_nombre="Caja Principal",
+                    numero_cuenta="CAJA-001",
+                    tipo_cuenta="caja",
+                    titular=primary_company.nombre,
+                    moneda=cfg.moneda_defecto,
+                    saldo_inicial=Decimal("0.00"),
+                )
+            )
+            created_any = True
+
+    if created_any:
+        db.flush()
+
+
+def seed_demo_treasury(db: Session, tenant_id: UUID) -> None:
+    """Precarga catálogo demo de inventario y saldo inicial de bancos (idempotente)."""
+    ensure_defaults(db, tenant_id)
+    has_products = (
+        db.execute(
+            select(func.count(Product.id)).where(Product.tenant_id == tenant_id)
+        ).scalar_one()
+        > 0
+    )
+    if not has_products:
+        demo_products = [
+            Product(
+                tenant_id=tenant_id,
+                sku="PRD-001",
+                nombre="Licencia Enterprise Flowly (Anual)",
+                descripcion="Suscripción anual por usuario corporativo con módulo documental.",
+                categoria="Software",
+                unidad="licencia",
+                stock_actual=Decimal("25.000"),
+                stock_minimo=Decimal("5.000"),
+                costo_unitario=Decimal("120.00"),
+                precio_venta=Decimal("240.00"),
+                aplica_iva=True,
+            ),
+            Product(
+                tenant_id=tenant_id,
+                sku="PRD-002",
+                nombre="Escáner Documental Duplex Pro",
+                descripcion="Escáner de alta velocidad 60 ppm para digitalización masiva.",
+                categoria="Hardware",
+                unidad="unidad",
+                stock_actual=Decimal("12.000"),
+                stock_minimo=Decimal("3.000"),
+                costo_unitario=Decimal("380.00"),
+                precio_venta=Decimal("590.00"),
+                aplica_iva=True,
+            ),
+            Product(
+                tenant_id=tenant_id,
+                sku="PRD-003",
+                nombre="Resma Papel Seguridad A4 (500 hojas)",
+                descripcion="Papel certificado libre de ácido para archivo físico y fiscal.",
+                categoria="Insumos",
+                unidad="resma",
+                stock_actual=Decimal("40.000"),
+                stock_minimo=Decimal("10.000"),
+                costo_unitario=Decimal("8.50"),
+                precio_venta=Decimal("15.00"),
+                aplica_iva=True,
+            ),
+        ]
+        for prod in demo_products:
+            db.add(prod)
+        db.flush()
+
+    has_entries = (
+        db.execute(
+            select(func.count(JournalEntry.id)).where(JournalEntry.tenant_id == tenant_id)
+        ).scalar_one()
+        > 0
+    )
+    if not has_entries:
+        accounts = {
+            a.codigo: a
+            for a in db.execute(select(Account).where(Account.tenant_id == tenant_id)).scalars()
+        }
+        banco = accounts.get("1.1.02")
+        inv = accounts.get("1.1.04")
+        cap = accounts.get("3.1.01")
+        if banco and inv and cap:
+            inv_val = _q2(
+                Decimal("25") * Decimal("120")
+                + Decimal("12") * Decimal("380")
+                + Decimal("40") * Decimal("8.50")
+            )
+            cash_val = Decimal("25000.00")
+            total = _q2(inv_val + cash_val)
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                fecha=date.today(),
+                proceso="apertura",
+                descripcion="Asiento de apertura: bancos e inventario inicial",
+                referencia_tipo="apertura",
+                referencia_id=None,
+                referencia_codigo="AP-0001",
+                lines=[
+                    (banco.id, "Saldo inicial en Bancos Nacionales", cash_val, Decimal("0.00")),
+                    (inv.id, "Inventario inicial valorizado", inv_val, Decimal("0.00")),
+                    (cap.id, "Capital Social inicial", Decimal("0.00"), total),
+                ],
+                actor=None,
+            )
+
+    companies = list(
+        db.execute(
+            select(TreasuryCompany)
+            .where(TreasuryCompany.tenant_id == tenant_id)
+            .order_by(TreasuryCompany.created_at.asc())
+        ).scalars()
+    )
+    if len(companies) < 2:
+        second = TreasuryCompany(
+            tenant_id=tenant_id,
+            nombre="Inversiones Flowly Logística, S.A.",
+            rif="J-40987654-3",
+            moneda="VES",
+        )
+        db.add(second)
+        db.flush()
+        companies.append(second)
+
+    has_budgets = (
+        db.execute(
+            select(func.count(SupplierBudget.id)).where(SupplierBudget.tenant_id == tenant_id)
+        ).scalar_one()
+        > 0
+    )
+    if not has_budgets and companies:
+        today = date.today()
+        period_label = today.strftime("%Y-%m")
+        db.add(
+            SupplierBudget(
+                tenant_id=tenant_id,
+                empresa_id=companies[0].id,
+                nombre=f"Presupuesto Proveedores {period_label}",
+                periodo=period_label,
+                categoria="Inventario y proveedores",
+                moneda="VES",
+                monto_asignado=Decimal("15000.00"),
+                monto_ejecutado=Decimal("0.00"),
+                fecha_inicio=today.replace(day=1),
+                fecha_fin=today + timedelta(days=30),
+                estado="activo",
+                notas="Partida mensual autorizada para pagos a proveedores operativos.",
+            )
+        )
+        if len(companies) > 1:
+            db.add(
+                SupplierBudget(
+                    tenant_id=tenant_id,
+                    empresa_id=companies[1].id,
+                    nombre=f"Presupuesto Logística y Servicios {period_label}",
+                    periodo=period_label,
+                    categoria="Servicios y fletes",
+                    moneda="VES",
+                    monto_asignado=Decimal("8000.00"),
+                    monto_ejecutado=Decimal("0.00"),
+                    fecha_inicio=today.replace(day=1),
+                    fecha_fin=today + timedelta(days=30),
+                    estado="activo",
+                    notas="Fondo destinado a pagos de proveedores de logística.",
+                )
+            )
+        db.flush()
+
+
+# --- Helpers contables -------------------------------------------------------
+def _next_journal_number(db: Session, tenant_id: UUID) -> int:
+    last = db.execute(
+        select(func.coalesce(func.max(JournalEntry.numero), 0)).where(
+            JournalEntry.tenant_id == tenant_id
+        )
+    ).scalar_one()
+    return int(last) + 1
+
+
+def _post_journal(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    fecha: date,
+    proceso: str,
+    descripcion: str,
+    referencia_tipo: str | None,
+    referencia_id: UUID | None,
+    referencia_codigo: str | None,
+    lines: list[tuple[UUID, str, Decimal, Decimal]],
+    actor: Actor | None,
+) -> JournalEntry:
+    clean_lines: list[tuple[UUID, str, Decimal, Decimal]] = []
+    total_debe = Decimal("0.00")
+    total_haber = Decimal("0.00")
+    for cuenta_id, desc, debe, haber in lines:
+        d = _q2(debe)
+        h = _q2(haber)
+        if d == 0 and h == 0:
+            continue
+        if d < 0 or h < 0 or (d > 0 and h > 0):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Cada línea del asiento debe tener monto positivo solo en Debe o solo en Haber"
+                ),
+            )
+        total_debe += d
+        total_haber += h
+        clean_lines.append((cuenta_id, desc, d, h))
+
+    if not clean_lines or total_debe != total_haber:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"El asiento contable no cuadra (Debe {total_debe} != Haber {total_haber})",
+        )
+
+    entry = JournalEntry(
+        tenant_id=tenant_id,
+        numero=_next_journal_number(db, tenant_id),
+        fecha=fecha,
+        proceso=proceso,
+        descripcion=descripcion[:256],
+        referencia_tipo=referencia_tipo,
+        referencia_id=referencia_id,
+        referencia_codigo=referencia_codigo,
+        total_debe=total_debe,
+        total_haber=total_haber,
+        creado_por=actor.id if actor else None,
+    )
+    db.add(entry)
+    db.flush()
+    for cuenta_id, desc, d, h in clean_lines:
+        db.add(
+            JournalLine(
+                tenant_id=tenant_id,
+                asiento_id=entry.id,
+                cuenta_id=cuenta_id,
+                descripcion=desc[:256],
+                debe=d,
+                haber=h,
+            )
+        )
+    db.flush()
+    return entry
+
+
+def _get_mapping(db: Session, tenant_id: UUID, proceso: str) -> AccountingMapping:
+    mapping = db.execute(
+        select(AccountingMapping).where(
+            AccountingMapping.tenant_id == tenant_id,
+            AccountingMapping.proceso == proceso,
+            AccountingMapping.activo.is_(True),
+        )
+    ).scalar_one_or_none()
+    if mapping is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"No existe un mapeo contable activo para el proceso «{proceso}». "
+                "Configúrelo en la pestaña Contabilidad → Mapeo contable."
+            ),
+        )
+    return mapping
+
+
+def _get_account_or_404(db: Session, tenant_id: UUID, account_id: UUID) -> Account:
+    acc = db.execute(
+        select(Account).where(Account.tenant_id == tenant_id, Account.id == account_id)
+    ).scalar_one_or_none()
+    if acc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Cuenta contable no encontrada"
+        )
+    return acc
+
+
+def _get_product_or_404(db: Session, tenant_id: UUID, product_id: UUID) -> Product:
+    prod = db.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.id == product_id)
+    ).scalar_one_or_none()
+    if prod is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Producto de inventario no encontrado"
+        )
+    return prod
+
+
+# --- Plan de cuentas ---------------------------------------------------------
+def list_accounts_with_balances(db: Session, tenant_id: UUID) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    accounts = list(
+        db.execute(
+            select(Account).where(Account.tenant_id == tenant_id).order_by(Account.codigo)
+        ).scalars()
+    )
+    sums = db.execute(
+        select(
+            JournalLine.cuenta_id,
+            func.coalesce(func.sum(JournalLine.debe), 0),
+            func.coalesce(func.sum(JournalLine.haber), 0),
+        )
+        .where(JournalLine.tenant_id == tenant_id)
+        .group_by(JournalLine.cuenta_id)
+    ).all()
+    by_id: dict[UUID, tuple[Decimal, Decimal]] = {
+        cid: (_q2(debe), _q2(haber)) for cid, debe, haber in sums
+    }
+    rows: list[dict[str, Any]] = []
+    for acc in accounts:
+        debe, haber = by_id.get(acc.id, (Decimal("0.00"), Decimal("0.00")))
+        saldo = _q2(debe - haber) if acc.naturaleza == "deudora" else _q2(haber - debe)
+        rows.append(
+            {
+                "id": acc.id,
+                "codigo": acc.codigo,
+                "nombre": acc.nombre,
+                "tipo": acc.tipo,
+                "naturaleza": acc.naturaleza,
+                "es_banco_caja": acc.es_banco_caja,
+                "moneda": acc.moneda,
+                "activa": acc.activa,
+                "debe_total": debe,
+                "haber_total": haber,
+                "saldo": saldo,
+            }
+        )
+    return rows
+
+
+def create_account(
+    db: Session, tenant_id: UUID, payload: AccountCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    code = payload.codigo.strip()
+    exists = db.execute(
+        select(Account).where(Account.tenant_id == tenant_id, Account.codigo == code)
+    ).scalar_one_or_none()
+    if exists:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe una cuenta con el código {code}",
+        )
+    nature = payload.naturaleza or DEFAULT_NATURE[payload.tipo]
+    acc = Account(
+        tenant_id=tenant_id,
+        codigo=code,
+        nombre=payload.nombre.strip(),
+        tipo=payload.tipo,
+        naturaleza=nature,
+        es_banco_caja=payload.es_banco_caja,
+        moneda=payload.moneda.upper(),
+        activa=True,
+    )
+    db.add(acc)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.cuenta_creada",
+        "cuenta_contable",
+        entidad_id=acc.id,
+        descripcion=f"Creó cuenta contable {acc.codigo} · {acc.nombre}",
+    )
+    db.commit()
+    return {
+        "id": acc.id,
+        "codigo": acc.codigo,
+        "nombre": acc.nombre,
+        "tipo": acc.tipo,
+        "naturaleza": acc.naturaleza,
+        "es_banco_caja": acc.es_banco_caja,
+        "moneda": acc.moneda,
+        "activa": acc.activa,
+        "debe_total": Decimal("0.00"),
+        "haber_total": Decimal("0.00"),
+        "saldo": Decimal("0.00"),
+    }
+
+
+def update_account(
+    db: Session, tenant_id: UUID, account_id: UUID, payload: AccountUpdate, actor: Actor
+) -> dict[str, Any]:
+    acc = _get_account_or_404(db, tenant_id, account_id)
+    if payload.nombre is not None:
+        acc.nombre = payload.nombre.strip()
+    if payload.tipo is not None:
+        acc.tipo = payload.tipo
+    if payload.naturaleza is not None:
+        acc.naturaleza = payload.naturaleza
+    if payload.es_banco_caja is not None:
+        acc.es_banco_caja = payload.es_banco_caja
+    if payload.moneda is not None:
+        acc.moneda = payload.moneda.upper()
+    if payload.activa is not None:
+        acc.activa = payload.activa
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.cuenta_actualizada",
+        "cuenta_contable",
+        entidad_id=acc.id,
+        descripcion=f"Actualizó cuenta contable {acc.codigo} · {acc.nombre}",
+    )
+    db.commit()
+    for row in list_accounts_with_balances(db, tenant_id):
+        if row["id"] == acc.id:
+            return row
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Cuenta no encontrada")
+
+
+# --- Mapeo contable ----------------------------------------------------------
+def _serialize_mapping(m: AccountingMapping) -> dict[str, Any]:
+    return {
+        "id": m.id,
+        "proceso": m.proceso,
+        "descripcion": m.descripcion,
+        "cuenta_debe_id": m.cuenta_debe_id,
+        "cuenta_debe_codigo": m.cuenta_debe.codigo,
+        "cuenta_debe_nombre": m.cuenta_debe.nombre,
+        "cuenta_haber_id": m.cuenta_haber_id,
+        "cuenta_haber_codigo": m.cuenta_haber.codigo,
+        "cuenta_haber_nombre": m.cuenta_haber.nombre,
+        "cuenta_impuesto_id": m.cuenta_impuesto_id,
+        "cuenta_impuesto_codigo": m.cuenta_impuesto.codigo if m.cuenta_impuesto else None,
+        "cuenta_impuesto_nombre": m.cuenta_impuesto.nombre if m.cuenta_impuesto else None,
+        "activo": m.activo,
+    }
+
+
+def list_mappings(db: Session, tenant_id: UUID) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    rows = db.execute(
+        select(AccountingMapping)
+        .where(AccountingMapping.tenant_id == tenant_id)
+        .order_by(AccountingMapping.proceso)
+    ).scalars()
+    return [_serialize_mapping(m) for m in rows]
+
+
+def upsert_mapping(
+    db: Session, tenant_id: UUID, payload: AccountingMappingUpsert, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    _get_account_or_404(db, tenant_id, payload.cuenta_debe_id)
+    _get_account_or_404(db, tenant_id, payload.cuenta_haber_id)
+    if payload.cuenta_impuesto_id is not None:
+        _get_account_or_404(db, tenant_id, payload.cuenta_impuesto_id)
+
+    row = db.execute(
+        select(AccountingMapping).where(
+            AccountingMapping.tenant_id == tenant_id,
+            AccountingMapping.proceso == payload.proceso,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = AccountingMapping(
+            tenant_id=tenant_id,
+            proceso=payload.proceso,
+            descripcion=payload.descripcion.strip(),
+            cuenta_debe_id=payload.cuenta_debe_id,
+            cuenta_haber_id=payload.cuenta_haber_id,
+            cuenta_impuesto_id=payload.cuenta_impuesto_id,
+            activo=payload.activo,
+        )
+        db.add(row)
+    else:
+        row.descripcion = payload.descripcion.strip() or row.descripcion
+        row.cuenta_debe_id = payload.cuenta_debe_id
+        row.cuenta_haber_id = payload.cuenta_haber_id
+        row.cuenta_impuesto_id = payload.cuenta_impuesto_id
+        row.activo = payload.activo
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.mapeo_actualizado",
+        "mapeo_contable",
+        entidad_id=row.id,
+        descripcion=f"Actualizó mapeo contable del proceso «{row.proceso}»",
+    )
+    db.commit()
+    db.refresh(row)
+    return _serialize_mapping(row)
+
+
+# --- Configuración fiscal dinámica -------------------------------------------
+def get_fiscal_config(db: Session, tenant_id: UUID) -> FiscalConfig:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    cfg = db.execute(select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)).scalar_one()
+    return cfg
+
+
+def update_fiscal_config(
+    db: Session, tenant_id: UUID, payload: FiscalConfigUpdate, actor: Actor
+) -> FiscalConfig:
+    cfg = get_fiscal_config(db, tenant_id)
+    cfg.razon_social = payload.razon_social.strip()
+    cfg.rif = payload.rif.strip().upper()
+    cfg.direccion_fiscal = payload.direccion_fiscal.strip()
+    cfg.telefono = payload.telefono.strip()
+    cfg.prefijo_factura = payload.prefijo_factura.strip().upper()
+    cfg.serie_control = payload.serie_control.strip()
+    cfg.alicuota_iva = _q2(payload.alicuota_iva)
+    cfg.moneda_defecto = payload.moneda_defecto.strip().upper()
+    cfg.pie_legal = payload.pie_legal.strip()
+    cfg.campos_dinamicos = [f.model_dump() for f in payload.campos_dinamicos]
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.config_fiscal_actualizada",
+        "config_fiscal",
+        entidad_id=cfg.id,
+        descripcion=f"Actualizó configuración de facturación fiscal ({cfg.rif})",
+    )
+    db.commit()
+    db.refresh(cfg)
+    return cfg
+
+
+# --- Inventario --------------------------------------------------------------
+def list_products(db: Session, tenant_id: UUID) -> Sequence[Product]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    return (
+        db.execute(select(Product).where(Product.tenant_id == tenant_id).order_by(Product.sku))
+        .scalars()
+        .all()
+    )
+
+
+def create_product(db: Session, tenant_id: UUID, payload: ProductCreate, actor: Actor) -> Product:
+    ensure_defaults(db, tenant_id)
+    sku = payload.sku.strip().upper()
+    exists = db.execute(
+        select(Product).where(Product.tenant_id == tenant_id, Product.sku == sku)
+    ).scalar_one_or_none()
+    if exists:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe un producto con el SKU {sku}",
+        )
+    prod = Product(
+        tenant_id=tenant_id,
+        sku=sku,
+        nombre=payload.nombre.strip(),
+        descripcion=(payload.descripcion or "").strip() or None,
+        categoria=payload.categoria.strip() or "General",
+        unidad=payload.unidad.strip() or "unidad",
+        stock_actual=_q3(payload.stock_actual),
+        stock_minimo=_q3(payload.stock_minimo),
+        costo_unitario=_q2(payload.costo_unitario),
+        precio_venta=_q2(payload.precio_venta),
+        aplica_iva=payload.aplica_iva,
+        activo=True,
+    )
+    db.add(prod)
+    db.flush()
+    if prod.stock_actual > 0:
+        val = _q2(prod.stock_actual * prod.costo_unitario)
+        db.add(
+            InventoryMovement(
+                tenant_id=tenant_id,
+                producto_id=prod.id,
+                tipo="ajuste_entrada",
+                cantidad=prod.stock_actual,
+                costo_unitario=prod.costo_unitario,
+                valor_total=val,
+                stock_resultante=prod.stock_actual,
+                referencia_tipo="producto",
+                referencia_id=prod.id,
+                referencia_codigo=prod.sku,
+                notas="Stock inicial al crear producto",
+                creado_por=actor.id,
+            )
+        )
+    audit.record_by(
+        db,
+        actor,
+        "inventario.producto_creado",
+        "producto",
+        entidad_id=prod.id,
+        descripcion=f"Creó producto {prod.sku} · {prod.nombre}",
+    )
+    db.commit()
+    db.refresh(prod)
+    return prod
+
+
+def update_product(
+    db: Session, tenant_id: UUID, product_id: UUID, payload: ProductUpdate, actor: Actor
+) -> Product:
+    prod = _get_product_or_404(db, tenant_id, product_id)
+    if payload.nombre is not None:
+        prod.nombre = payload.nombre.strip()
+    if payload.descripcion is not None:
+        prod.descripcion = payload.descripcion.strip() or None
+    if payload.categoria is not None:
+        prod.categoria = payload.categoria.strip() or "General"
+    if payload.unidad is not None:
+        prod.unidad = payload.unidad.strip() or "unidad"
+    if payload.stock_minimo is not None:
+        prod.stock_minimo = _q3(payload.stock_minimo)
+    if payload.costo_unitario is not None:
+        prod.costo_unitario = _q2(payload.costo_unitario)
+    if payload.precio_venta is not None:
+        prod.precio_venta = _q2(payload.precio_venta)
+    if payload.aplica_iva is not None:
+        prod.aplica_iva = payload.aplica_iva
+    if payload.activo is not None:
+        prod.activo = payload.activo
+    audit.record_by(
+        db,
+        actor,
+        "inventario.producto_actualizado",
+        "producto",
+        entidad_id=prod.id,
+        descripcion=f"Actualizó producto {prod.sku} · {prod.nombre}",
+    )
+    db.commit()
+    db.refresh(prod)
+    return prod
+
+
+def adjust_stock(
+    db: Session, tenant_id: UUID, product_id: UUID, payload: StockAdjustCreate, actor: Actor
+) -> Product:
+    ensure_defaults(db, tenant_id)
+    prod = _get_product_or_404(db, tenant_id, product_id)
+    qty = _q3(payload.cantidad)
+    unit_cost = (
+        _q2(payload.costo_unitario) if payload.costo_unitario is not None else prod.costo_unitario
+    )
+
+    if payload.tipo == "ajuste_salida":
+        if prod.stock_actual < qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuficiente para {prod.nombre}: "
+                    f"disponible {prod.stock_actual}, solicitado {qty}"
+                ),
+            )
+        prod.stock_actual = _q3(prod.stock_actual - qty)
+    else:
+        if payload.costo_unitario is not None and (prod.stock_actual + qty) > 0:
+            total_val = prod.stock_actual * prod.costo_unitario + qty * unit_cost
+            prod.costo_unitario = _q2(total_val / (prod.stock_actual + qty))
+        prod.stock_actual = _q3(prod.stock_actual + qty)
+
+    valor = _q2(qty * unit_cost)
+    mov = InventoryMovement(
+        tenant_id=tenant_id,
+        producto_id=prod.id,
+        tipo=payload.tipo,
+        cantidad=qty,
+        costo_unitario=unit_cost,
+        valor_total=valor,
+        stock_resultante=prod.stock_actual,
+        referencia_tipo="ajuste",
+        referencia_id=prod.id,
+        referencia_codigo=prod.sku,
+        notas=(payload.notas or "").strip() or None,
+        creado_por=actor.id,
+    )
+    db.add(mov)
+    db.flush()
+
+    if valor > 0:
+        mapping = _get_mapping(db, tenant_id, "ajuste_inventario")
+        if payload.tipo == "ajuste_entrada":
+            lines = [
+                (mapping.cuenta_debe_id, f"Ajuste entrada {prod.sku}", valor, Decimal("0.00")),
+                (
+                    mapping.cuenta_haber_id,
+                    f"Contrapartida ajuste {prod.sku}",
+                    Decimal("0.00"),
+                    valor,
+                ),
+            ]
+        else:
+            lines = [
+                (
+                    mapping.cuenta_haber_id,
+                    f"Merma/ajuste salida {prod.sku}",
+                    valor,
+                    Decimal("0.00"),
+                ),
+                (mapping.cuenta_debe_id, f"Salida inventario {prod.sku}", Decimal("0.00"), valor),
+            ]
+        _post_journal(
+            db,
+            tenant_id=tenant_id,
+            fecha=date.today(),
+            proceso="ajuste_inventario",
+            descripcion=f"Ajuste de inventario {prod.sku} ({payload.tipo})",
+            referencia_tipo="inventario",
+            referencia_id=mov.id,
+            referencia_codigo=prod.sku,
+            lines=lines,
+            actor=actor,
+        )
+
+    audit.record_by(
+        db,
+        actor,
+        "inventario.ajuste",
+        "producto",
+        entidad_id=prod.id,
+        descripcion=f"Ajustó inventario de {prod.sku} ({payload.tipo}: {qty})",
+    )
+    db.commit()
+    db.refresh(prod)
+    return prod
+
+
+def list_inventory_movements(
+    db: Session, tenant_id: UUID, *, limit: int = 100
+) -> list[dict[str, Any]]:
+    rows = db.execute(
+        select(InventoryMovement)
+        .where(InventoryMovement.tenant_id == tenant_id)
+        .order_by(InventoryMovement.created_at.desc())
+        .limit(limit)
+    ).scalars()
+    return [
+        {
+            "id": m.id,
+            "producto_id": m.producto_id,
+            "producto_sku": m.producto.sku if m.producto else "",
+            "producto_nombre": m.producto.nombre if m.producto else "",
+            "tipo": m.tipo,
+            "cantidad": m.cantidad,
+            "costo_unitario": m.costo_unitario,
+            "valor_total": m.valor_total,
+            "stock_resultante": m.stock_resultante,
+            "referencia_tipo": m.referencia_tipo,
+            "referencia_codigo": m.referencia_codigo,
+            "notas": m.notas,
+            "created_at": m.created_at,
+        }
+        for m in rows
+    ]
+
+
+# --- Órdenes (Compra / Venta) y Facturación Fiscal ---------------------------
+def _next_order_code(db: Session, tenant_id: UUID, modo: str) -> str:
+    prefix = "OC" if modo == "compra" else "OV"
+    count = db.execute(
+        select(func.count(TreasuryOrder.id)).where(
+            TreasuryOrder.tenant_id == tenant_id, TreasuryOrder.modo == modo
+        )
+    ).scalar_one()
+    seq = int(count) + 1
+    while True:
+        code = f"{prefix}-{seq:04d}"
+        exists = db.execute(
+            select(TreasuryOrder.id).where(
+                TreasuryOrder.tenant_id == tenant_id, TreasuryOrder.codigo == code
+            )
+        ).scalar_one_or_none()
+        if exists is None:
+            return code
+        seq += 1
+
+
+def list_orders(
+    db: Session, tenant_id: UUID, *, modo: str | None = None
+) -> Sequence[TreasuryOrder]:
+    stmt = select(TreasuryOrder).where(TreasuryOrder.tenant_id == tenant_id)
+    if modo:
+        stmt = stmt.where(TreasuryOrder.modo == modo)
+    return db.execute(stmt.order_by(TreasuryOrder.created_at.desc())).scalars().all()
+
+
+def create_order(db: Session, tenant_id: UUID, payload: OrderCreate, actor: Actor) -> TreasuryOrder:
+    ensure_defaults(db, tenant_id)
+    cfg = db.execute(select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)).scalar_one()
+    iva_rate = cfg.alicuota_iva / Decimal("100")
+
+    items_data: list[dict[str, Any]] = []
+    subtotal_gravado = Decimal("0.00")
+    subtotal_exento = Decimal("0.00")
+    monto_iva = Decimal("0.00")
+
+    for row in payload.items:
+        prod = _get_product_or_404(db, tenant_id, row.producto_id)
+        qty = _q3(row.cantidad)
+        if payload.modo == "venta" and prod.stock_actual < qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuficiente para «{prod.nombre}» ({prod.sku}): "
+                    f"disponible {prod.stock_actual}, solicitado {qty}"
+                ),
+            )
+        default_price = prod.costo_unitario if payload.modo == "compra" else prod.precio_venta
+        unit_price = _q2(row.precio_unitario) if row.precio_unitario is not None else default_price
+        applies_iva = prod.aplica_iva if row.aplica_iva is None else row.aplica_iva
+        line_sub = _q2(qty * unit_price)
+        line_iva = _q2(line_sub * iva_rate) if applies_iva else Decimal("0.00")
+        line_total = _q2(line_sub + line_iva)
+        if applies_iva:
+            subtotal_gravado += line_sub
+        else:
+            subtotal_exento += line_sub
+        monto_iva += line_iva
+        items_data.append(
+            {
+                "producto_id": str(prod.id),
+                "sku": prod.sku,
+                "nombre": prod.nombre,
+                "unidad": prod.unidad,
+                "cantidad": str(qty),
+                "precio_unitario": str(unit_price),
+                "costo_unitario": str(prod.costo_unitario),
+                "aplica_iva": applies_iva,
+                "subtotal": str(line_sub),
+                "iva": str(line_iva),
+                "total": str(line_total),
+            }
+        )
+
+    total = _q2(subtotal_gravado + subtotal_exento + monto_iva)
+    emision = payload.fecha_emision or date.today()
+    vencimiento = payload.fecha_vencimiento or (emision + timedelta(days=30))
+    order = TreasuryOrder(
+        tenant_id=tenant_id,
+        modo=payload.modo,
+        codigo=_next_order_code(db, tenant_id, payload.modo),
+        caso_id=payload.caso_id,
+        contraparte_nombre=payload.contraparte_nombre.strip(),
+        contraparte_rif=payload.contraparte_rif.strip().upper(),
+        fecha_emision=emision,
+        fecha_vencimiento=vencimiento,
+        estado="pendiente",
+        moneda=(payload.moneda or cfg.moneda_defecto).upper(),
+        subtotal=_q2(subtotal_gravado),
+        monto_exento=_q2(subtotal_exento),
+        monto_iva=_q2(monto_iva),
+        total=total,
+        items=items_data,
+        notas=(payload.notas or "").strip() or None,
+        creado_por=actor.id,
+    )
+    db.add(order)
+    db.flush()
+
+    audit.record_by(
+        db,
+        actor,
+        f"tesoreria.orden_{payload.modo}_creada",
+        "orden_tesoreria",
+        entidad_id=order.id,
+        caso_id=order.caso_id,
+        descripcion=f"Creó orden {order.codigo} ({payload.modo}) · {order.contraparte_nombre}",
+        detalles={"total": str(order.total), "items": len(items_data)},
+    )
+
+    if payload.facturar_inmediato:
+        _invoice_order_in_tx(
+            db,
+            tenant_id=tenant_id,
+            order=order,
+            req=OrderInvoiceRequest(
+                fecha_emision=emision,
+                fecha_vencimiento=vencimiento,
+                numero_factura_proveedor=payload.numero_factura_proveedor,
+                numero_control_proveedor=payload.numero_control_proveedor,
+                campos_dinamicos=payload.campos_dinamicos,
+            ),
+            actor=actor,
+        )
+
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+def _invoice_order_in_tx(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    order: TreasuryOrder,
+    req: OrderInvoiceRequest,
+    actor: Actor,
+) -> FiscalInvoice:
+    if order.estado == "facturada":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"La orden {order.codigo} ya fue facturada",
+        )
+    if order.estado == "anulada":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"La orden {order.codigo} está anulada",
+        )
+
+    cfg = db.execute(select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)).scalar_one()
+    emision = req.fecha_emision or date.today()
+    vencimiento = req.fecha_vencimiento or order.fecha_vencimiento or (emision + timedelta(days=30))
+
+    # Mezcla valores por defecto de los campos dinámicos configurados en plantilla fiscal
+    dyn_values: dict[str, Any] = {}
+    for field_def in cfg.campos_dinamicos:
+        key = str(field_def.get("key", ""))
+        if not key:
+            continue
+        raw_val = req.campos_dinamicos.get(key)
+        val = raw_val if raw_val not in (None, "") else field_def.get("default_value", "")
+        if field_def.get("required") and not str(val).strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"El campo fiscal «{field_def.get('label', key)}» es obligatorio",
+            )
+        if str(val).strip():
+            dyn_values[key] = val
+    for k, v in req.campos_dinamicos.items():
+        if k not in dyn_values and str(v).strip():
+            dyn_values[k] = v
+
+    # Validar stock en venta antes de mutar nada
+    loaded_products: list[tuple[Product, dict[str, Any], Decimal, Decimal]] = []
+    for item in order.items:
+        prod = _get_product_or_404(db, tenant_id, UUID(str(item["producto_id"])))
+        qty = _q3(Decimal(str(item["cantidad"])))
+        price = _q2(Decimal(str(item["precio_unitario"])))
+        if order.modo == "venta" and prod.stock_actual < qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuficiente para «{prod.nombre}» ({prod.sku}): "
+                    f"disponible {prod.stock_actual}, solicitado {qty}"
+                ),
+            )
+        loaded_products.append((prod, item, qty, price))
+
+    # Generar correlativo fiscal
+    if order.modo == "venta":
+        num_fac = f"{cfg.prefijo_factura}-{cfg.siguiente_numero:06d}"
+        num_ctrl = f"{cfg.serie_control}-{cfg.siguiente_control:06d}"
+        cfg.siguiente_numero += 1
+        cfg.siguiente_control += 1
+        emisor_nombre, emisor_rif, emisor_dir = cfg.razon_social, cfg.rif, cfg.direccion_fiscal
+        receptor_nombre, receptor_rif, receptor_dir = (
+            order.contraparte_nombre,
+            order.contraparte_rif,
+            req.receptor_direccion.strip(),
+        )
+    else:
+        num_fac = (req.numero_factura_proveedor or "").strip() or f"FC-{order.codigo}"
+        num_ctrl = (req.numero_control_proveedor or "").strip() or f"CTRL-{order.codigo}"
+        emisor_nombre, emisor_rif, emisor_dir = (
+            order.contraparte_nombre,
+            order.contraparte_rif,
+            req.receptor_direccion.strip(),
+        )
+        receptor_nombre, receptor_rif, receptor_dir = (
+            cfg.razon_social,
+            cfg.rif,
+            cfg.direccion_fiscal,
+        )
+
+    invoice = FiscalInvoice(
+        tenant_id=tenant_id,
+        modo=order.modo,
+        orden_id=order.id,
+        caso_id=order.caso_id,
+        numero_factura=num_fac,
+        numero_control=num_ctrl,
+        fecha_emision=emision,
+        fecha_vencimiento=vencimiento,
+        emisor_nombre=emisor_nombre,
+        emisor_rif=emisor_rif,
+        emisor_direccion=emisor_dir,
+        receptor_nombre=receptor_nombre,
+        receptor_rif=receptor_rif,
+        receptor_direccion=receptor_dir,
+        moneda=order.moneda,
+        alicuota_iva=cfg.alicuota_iva,
+        subtotal_gravado=order.subtotal,
+        subtotal_exento=order.monto_exento,
+        monto_iva=order.monto_iva,
+        total=order.total,
+        saldo_pendiente=order.total,
+        estado_pago="pendiente",
+        items=order.items,
+        campos_dinamicos=dyn_values,
+        pie_legal=cfg.pie_legal,
+        creado_por=actor.id,
+    )
+    db.add(invoice)
+    db.flush()
+
+    # Movimientos de inventario + costo total de salida en venta
+    total_cogs = Decimal("0.00")
+    for prod, _item, qty, price in loaded_products:
+        if order.modo == "compra":
+            # Costo promedio ponderado
+            prev_val = prod.stock_actual * prod.costo_unitario
+            new_qty = _q3(prod.stock_actual + qty)
+            if new_qty > 0:
+                prod.costo_unitario = _q2((prev_val + qty * price) / new_qty)
+            prod.stock_actual = new_qty
+            val = _q2(qty * price)
+            db.add(
+                InventoryMovement(
+                    tenant_id=tenant_id,
+                    producto_id=prod.id,
+                    tipo="entrada_compra",
+                    cantidad=qty,
+                    costo_unitario=price,
+                    valor_total=val,
+                    stock_resultante=prod.stock_actual,
+                    referencia_tipo="factura",
+                    referencia_id=invoice.id,
+                    referencia_codigo=invoice.numero_factura,
+                    notas=f"Recepción compra {order.codigo} · {order.contraparte_nombre}",
+                    creado_por=actor.id,
+                )
+            )
+        else:
+            unit_cost = prod.costo_unitario
+            prod.stock_actual = _q3(prod.stock_actual - qty)
+            cost_val = _q2(qty * unit_cost)
+            total_cogs += cost_val
+            db.add(
+                InventoryMovement(
+                    tenant_id=tenant_id,
+                    producto_id=prod.id,
+                    tipo="salida_venta",
+                    cantidad=qty,
+                    costo_unitario=unit_cost,
+                    valor_total=cost_val,
+                    stock_resultante=prod.stock_actual,
+                    referencia_tipo="factura",
+                    referencia_id=invoice.id,
+                    referencia_codigo=invoice.numero_factura,
+                    notas=f"Despacho venta {order.codigo} · {order.contraparte_nombre}",
+                    creado_por=actor.id,
+                )
+            )
+
+    # Asientos contables automáticos según mapeo contable
+    base_neta = _q2(invoice.subtotal_gravado + invoice.subtotal_exento)
+    if order.modo == "compra":
+        mapping = _get_mapping(db, tenant_id, "compra")
+        lines: list[tuple[UUID, str, Decimal, Decimal]] = []
+        if invoice.monto_iva > 0 and mapping.cuenta_impuesto_id:
+            lines.append(
+                (
+                    mapping.cuenta_debe_id,
+                    f"Compra {invoice.numero_factura}",
+                    base_neta,
+                    Decimal("0.00"),
+                )
+            )
+            lines.append(
+                (
+                    mapping.cuenta_impuesto_id,
+                    f"IVA Crédito Fiscal {invoice.numero_factura}",
+                    invoice.monto_iva,
+                    Decimal("0.00"),
+                )
+            )
+        else:
+            lines.append(
+                (
+                    mapping.cuenta_debe_id,
+                    f"Compra {invoice.numero_factura}",
+                    invoice.total,
+                    Decimal("0.00"),
+                )
+            )
+        lines.append(
+            (
+                mapping.cuenta_haber_id,
+                f"CxP {order.contraparte_nombre} · {invoice.numero_factura}",
+                Decimal("0.00"),
+                invoice.total,
+            )
+        )
+        _post_journal(
+            db,
+            tenant_id=tenant_id,
+            fecha=emision,
+            proceso="compra",
+            descripcion=f"Factura de compra {invoice.numero_factura} · {order.contraparte_nombre}",
+            referencia_tipo="factura",
+            referencia_id=invoice.id,
+            referencia_codigo=invoice.numero_factura,
+            lines=lines,
+            actor=actor,
+        )
+    else:
+        mapping_sale = _get_mapping(db, tenant_id, "venta")
+        sale_lines: list[tuple[UUID, str, Decimal, Decimal]] = [
+            (
+                mapping_sale.cuenta_debe_id,
+                f"CxC {order.contraparte_nombre} · {invoice.numero_factura}",
+                invoice.total,
+                Decimal("0.00"),
+            )
+        ]
+        if invoice.monto_iva > 0 and mapping_sale.cuenta_impuesto_id:
+            sale_lines.append(
+                (
+                    mapping_sale.cuenta_haber_id,
+                    f"Venta {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    base_neta,
+                )
+            )
+            sale_lines.append(
+                (
+                    mapping_sale.cuenta_impuesto_id,
+                    f"IVA Débito Fiscal {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    invoice.monto_iva,
+                )
+            )
+        else:
+            sale_lines.append(
+                (
+                    mapping_sale.cuenta_haber_id,
+                    f"Venta {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    invoice.total,
+                )
+            )
+        _post_journal(
+            db,
+            tenant_id=tenant_id,
+            fecha=emision,
+            proceso="venta",
+            descripcion=f"Factura fiscal {invoice.numero_factura} · {order.contraparte_nombre}",
+            referencia_tipo="factura",
+            referencia_id=invoice.id,
+            referencia_codigo=invoice.numero_factura,
+            lines=sale_lines,
+            actor=actor,
+        )
+        if total_cogs > 0:
+            mapping_cogs = _get_mapping(db, tenant_id, "costo_venta")
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                fecha=emision,
+                proceso="costo_venta",
+                descripcion=f"Costo de venta y rebaja de inventario · {invoice.numero_factura}",
+                referencia_tipo="factura",
+                referencia_id=invoice.id,
+                referencia_codigo=invoice.numero_factura,
+                lines=[
+                    (
+                        mapping_cogs.cuenta_debe_id,
+                        f"Costo de ventas {invoice.numero_factura}",
+                        total_cogs,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_cogs.cuenta_haber_id,
+                        f"Salida de inventario {invoice.numero_factura}",
+                        Decimal("0.00"),
+                        total_cogs,
+                    ),
+                ],
+                actor=actor,
+            )
+
+    order.estado = "facturada"
+    archived_doc = _archive_invoice_to_case(
+        db,
+        tenant_id=tenant_id,
+        invoice=invoice,
+        cfg=cfg,
+        actor=actor,
+    )
+    audit.record_by(
+        db,
+        actor,
+        f"tesoreria.factura_{order.modo}_emitida",
+        "factura",
+        entidad_id=invoice.id,
+        caso_id=invoice.caso_id,
+        documento_id=archived_doc.id if archived_doc else None,
+        descripcion=(
+            f"Emitió factura fiscal {invoice.numero_factura} ({order.modo}) "
+            f"por {invoice.total} {invoice.moneda}"
+        ),
+        detalles={
+            "numero_control": invoice.numero_control,
+            "orden": order.codigo,
+            "total": str(invoice.total),
+            "archivada_en_categoria": (archived_doc.categoria_nombre if archived_doc else None),
+        },
+    )
+    return invoice
+
+
+def _archive_invoice_to_case(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    invoice: FiscalInvoice,
+    cfg: FiscalConfig,
+    actor: Actor,
+) -> Document | None:
+    """Guarda automáticamente el PDF de la factura fiscal en el expediente único del proveedor.
+
+    Se archiva únicamente si el expediente (``invoice.caso_id``) existe y su definición
+    tiene una categoría marcada con ``guardar_factura_proveedor=True``.
+    """
+    if invoice.caso_id is None:
+        return None
+    case = db.execute(
+        select(Case).where(Case.tenant_id == tenant_id, Case.id == invoice.caso_id)
+    ).scalar_one_or_none()
+    if case is None:
+        return None
+    target_category = (
+        db.execute(
+            select(CaseCategory)
+            .where(
+                CaseCategory.tenant_id == tenant_id,
+                CaseCategory.definicion_id == case.definicion_id,
+                CaseCategory.guardar_factura_proveedor.is_(True),
+            )
+            .order_by(CaseCategory.orden.asc())
+        )
+        .scalars()
+        .first()
+    )
+    if target_category is None:
+        return None
+
+    field_labels = {
+        str(f.get("key", "")): str(f.get("label", f.get("key", "")))
+        for f in (cfg.campos_dinamicos or [])
+        if isinstance(f, dict)
+    }
+    pdf_bytes = render_fiscal_invoice_pdf(invoice, field_labels)
+    sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    safe_num = re.sub(r"[^A-Za-z0-9_-]+", "_", invoice.numero_factura).strip("_") or "factura"
+    file_name = f"factura_{safe_num}.pdf"
+    storage = get_storage()
+    storage_key = build_key(tenant_id, case.id, target_category.id, ".pdf")
+    try:
+        storage.put(
+            storage_key,
+            io.BytesIO(pdf_bytes),
+            size=len(pdf_bytes),
+            mime_type="application/pdf",
+            sha256=sha256,
+            tenant_id=tenant_id,
+        )
+    except StorageError as exc:
+        log.error("treasury.invoice_archive_storage_failed", error=str(exc))
+        return None
+
+    modo_lbl = "Compra" if invoice.modo == "compra" else "Venta"
+    doc_datos: dict[str, Any] = {
+        "numero_factura": invoice.numero_factura,
+        "numero_control": invoice.numero_control,
+        "modo": invoice.modo,
+        "moneda": invoice.moneda,
+        "total": str(invoice.total),
+        "emisor": invoice.emisor_nombre,
+        "receptor": invoice.receptor_nombre,
+    }
+    for k, v in (invoice.campos_dinamicos or {}).items():
+        if v is not None and str(v).strip() != "":
+            doc_datos[k] = v
+
+    doc = Document(
+        tenant_id=tenant_id,
+        caso_id=case.id,
+        categoria_id=target_category.id,
+        nombre=f"Factura fiscal {invoice.numero_factura} ({modo_lbl})"[:256],
+        file_name=file_name[:512],
+        storage_key=storage_key,
+        mime_type="application/pdf",
+        size_bytes=len(pdf_bytes),
+        datos=doc_datos,
+        sha256=sha256,
+        storage_driver=storage.driver,
+        estado_revision="aprobado",
+        fecha_vencimiento=invoice.fecha_vencimiento,
+        vencimiento_origen="metadata" if invoice.fecha_vencimiento else None,
+        created_by=actor.id,
+    )
+    db.add(doc)
+    db.flush()
+    invoice.documento_id = doc.id
+    audit.record_by(
+        db,
+        actor,
+        "documento.cargado",
+        "documento",
+        entidad_id=doc.id,
+        caso_id=case.id,
+        documento_id=doc.id,
+        descripcion=(
+            f"Archivó automáticamente «{doc.nombre}» en {target_category.nombre} "
+            f"(expediente {case.codigo})"
+        ),
+        detalles={
+            "archivo": file_name,
+            "origen": "pagos_tesoreria",
+            "numero_factura": invoice.numero_factura,
+            "sha256": sha256,
+        },
+    )
+    return doc
+
+
+def invoice_order(
+    db: Session, tenant_id: UUID, order_id: UUID, req: OrderInvoiceRequest, actor: Actor
+) -> FiscalInvoice:
+    ensure_defaults(db, tenant_id)
+    order = db.execute(
+        select(TreasuryOrder).where(
+            TreasuryOrder.tenant_id == tenant_id, TreasuryOrder.id == order_id
+        )
+    ).scalar_one_or_none()
+    if order is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Orden no encontrada")
+    invoice = _invoice_order_in_tx(db, tenant_id=tenant_id, order=order, req=req, actor=actor)
+    db.commit()
+    db.refresh(invoice)
+    return invoice
+
+
+def list_invoices(
+    db: Session,
+    tenant_id: UUID,
+    *,
+    modo: str | None = None,
+    estado_pago: str | None = None,
+) -> Sequence[FiscalInvoice]:
+    stmt = select(FiscalInvoice).where(FiscalInvoice.tenant_id == tenant_id)
+    if modo:
+        stmt = stmt.where(FiscalInvoice.modo == modo)
+    if estado_pago:
+        stmt = stmt.where(FiscalInvoice.estado_pago == estado_pago)
+    return db.execute(stmt.order_by(FiscalInvoice.created_at.desc())).scalars().all()
+
+
+# --- Pagos a proveedores y cobros a clientes ---------------------------------
+def register_payment(
+    db: Session, tenant_id: UUID, payload: PaymentCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    invoice = db.execute(
+        select(FiscalInvoice).where(
+            FiscalInvoice.tenant_id == tenant_id, FiscalInvoice.id == payload.factura_id
+        )
+    ).scalar_one_or_none()
+    if invoice is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Factura no encontrada")
+    if invoice.estado_pago == "anulada":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="La factura está anulada"
+        )
+    monto = _q2(payload.monto)
+    if monto > invoice.saldo_pendiente:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"El monto ({monto}) supera el saldo pendiente ({invoice.saldo_pendiente})",
+        )
+
+    bank_acc = _get_account_or_404(db, tenant_id, payload.cuenta_banco_id)
+    fecha = payload.fecha_pago or date.today()
+    tipo = "pago_proveedor" if invoice.modo == "compra" else "cobro_cliente"
+    mapping = _get_mapping(db, tenant_id, tipo)
+    contraparte = invoice.emisor_nombre if invoice.modo == "compra" else invoice.receptor_nombre
+
+    budget: SupplierBudget | None = None
+    if payload.presupuesto_id is not None and tipo == "pago_proveedor":
+        budget = db.execute(
+            select(SupplierBudget).where(
+                SupplierBudget.tenant_id == tenant_id,
+                SupplierBudget.id == payload.presupuesto_id,
+            )
+        ).scalar_one_or_none()
+        if budget is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Presupuesto no encontrado"
+            )
+        if budget.estado != "activo":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="El presupuesto seleccionado está cerrado",
+            )
+        disponible = _q2(budget.monto_asignado - budget.monto_ejecutado)
+        if monto > disponible:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Monto ({monto}) supera el saldo disponible del presupuesto "
+                    f"«{budget.nombre}» ({disponible})"
+                ),
+            )
+
+    if tipo == "pago_proveedor":
+        entry_lines = [
+            (
+                mapping.cuenta_debe_id,
+                f"Pago a {contraparte} · {invoice.numero_factura}",
+                monto,
+                Decimal("0.00"),
+            ),
+            (
+                bank_acc.id,
+                f"Egreso {bank_acc.nombre} · ref. {payload.referencia or invoice.numero_factura}",
+                Decimal("0.00"),
+                monto,
+            ),
+        ]
+        desc = f"Pago a proveedor {contraparte} · {invoice.numero_factura}"
+    else:
+        entry_lines = [
+            (
+                bank_acc.id,
+                f"Ingreso {bank_acc.nombre} · ref. {payload.referencia or invoice.numero_factura}",
+                monto,
+                Decimal("0.00"),
+            ),
+            (
+                mapping.cuenta_haber_id,
+                f"Cobro a {contraparte} · {invoice.numero_factura}",
+                Decimal("0.00"),
+                monto,
+            ),
+        ]
+        desc = f"Cobro de cliente {contraparte} · {invoice.numero_factura}"
+
+    entry = _post_journal(
+        db,
+        tenant_id=tenant_id,
+        fecha=fecha,
+        proceso=tipo,
+        descripcion=desc,
+        referencia_tipo="pago",
+        referencia_id=invoice.id,
+        referencia_codigo=payload.referencia.strip() or invoice.numero_factura,
+        lines=entry_lines,
+        actor=actor,
+    )
+
+    payment = PaymentRecord(
+        tenant_id=tenant_id,
+        tipo=tipo,
+        factura_id=invoice.id,
+        cuenta_banco_id=bank_acc.id,
+        presupuesto_id=budget.id if budget else None,
+        fecha_pago=fecha,
+        monto=monto,
+        metodo=payload.metodo,
+        referencia=payload.referencia.strip(),
+        notas=(payload.notas or "").strip() or None,
+        asiento_id=entry.id,
+        creado_por=actor.id,
+    )
+    db.add(payment)
+
+    if budget is not None:
+        budget.monto_ejecutado = _q2(budget.monto_ejecutado + monto)
+
+    invoice.saldo_pendiente = _q2(invoice.saldo_pendiente - monto)
+    invoice.estado_pago = "pagada" if invoice.saldo_pendiente == Decimal("0.00") else "parcial"
+    db.flush()
+
+    audit.record_by(
+        db,
+        actor,
+        f"tesoreria.{tipo}",
+        "pago",
+        entidad_id=payment.id,
+        caso_id=invoice.caso_id,
+        descripcion=(
+            f"{'Pagó a' if tipo == 'pago_proveedor' else 'Cobró de'} {contraparte} "
+            f"{monto} {invoice.moneda} ({invoice.numero_factura})"
+        ),
+        detalles={
+            "cuenta_banco": f"{bank_acc.codigo} {bank_acc.nombre}",
+            "presupuesto": budget.nombre if budget else None,
+            "metodo": payment.metodo,
+            "referencia": payment.referencia,
+            "asiento_numero": entry.numero,
+        },
+    )
+    db.commit()
+    db.refresh(payment)
+    return _serialize_payment(payment)
+
+
+def _serialize_payment(p: PaymentRecord) -> dict[str, Any]:
+    inv = p.factura
+    contraparte = (
+        (inv.emisor_nombre if inv.modo == "compra" else inv.receptor_nombre) if inv else ""
+    )
+    return {
+        "id": p.id,
+        "tipo": p.tipo,
+        "factura_id": p.factura_id,
+        "numero_factura": inv.numero_factura if inv else "",
+        "contraparte_nombre": contraparte,
+        "cuenta_banco_id": p.cuenta_banco_id,
+        "cuenta_banco_codigo": p.cuenta_banco.codigo if p.cuenta_banco else "",
+        "cuenta_banco_nombre": p.cuenta_banco.nombre if p.cuenta_banco else "",
+        "presupuesto_id": p.presupuesto_id,
+        "presupuesto_nombre": p.presupuesto.nombre if p.presupuesto else None,
+        "fecha_pago": p.fecha_pago,
+        "monto": p.monto,
+        "metodo": p.metodo,
+        "referencia": p.referencia,
+        "notas": p.notas,
+        "asiento_id": p.asiento_id,
+        "created_at": p.created_at,
+    }
+
+
+def list_payments(db: Session, tenant_id: UUID, *, tipo: str | None = None) -> list[dict[str, Any]]:
+    stmt = select(PaymentRecord).where(PaymentRecord.tenant_id == tenant_id)
+    if tipo:
+        stmt = stmt.where(PaymentRecord.tipo == tipo)
+    rows = db.execute(stmt.order_by(PaymentRecord.created_at.desc())).scalars()
+    return [_serialize_payment(p) for p in rows]
+
+
+# --- Asientos contables ------------------------------------------------------
+def _serialize_entry(e: JournalEntry) -> dict[str, Any]:
+    return {
+        "id": e.id,
+        "numero": e.numero,
+        "fecha": e.fecha,
+        "proceso": e.proceso,
+        "descripcion": e.descripcion,
+        "referencia_tipo": e.referencia_tipo,
+        "referencia_codigo": e.referencia_codigo,
+        "total_debe": e.total_debe,
+        "total_haber": e.total_haber,
+        "created_at": e.created_at,
+        "lineas": [
+            {
+                "id": line.id,
+                "cuenta_id": line.cuenta_id,
+                "cuenta_codigo": line.cuenta.codigo if line.cuenta else "",
+                "cuenta_nombre": line.cuenta.nombre if line.cuenta else "",
+                "descripcion": line.descripcion,
+                "debe": line.debe,
+                "haber": line.haber,
+            }
+            for line in e.lineas
+        ],
+    }
+
+
+def list_journal_entries(db: Session, tenant_id: UUID, *, limit: int = 100) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    rows = (
+        db.execute(
+            select(JournalEntry)
+            .where(JournalEntry.tenant_id == tenant_id)
+            .order_by(JournalEntry.numero.desc())
+            .limit(limit)
+        )
+        .unique()
+        .scalars()
+    )
+    return [_serialize_entry(e) for e in rows]
+
+
+def create_manual_entry(
+    db: Session, tenant_id: UUID, payload: ManualJournalCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    lines: list[tuple[UUID, str, Decimal, Decimal]] = []
+    for item in payload.lineas:
+        _get_account_or_404(db, tenant_id, item.cuenta_id)
+        lines.append(
+            (
+                item.cuenta_id,
+                item.descripcion.strip() or payload.descripcion.strip(),
+                item.debe,
+                item.haber,
+            )
+        )
+    entry = _post_journal(
+        db,
+        tenant_id=tenant_id,
+        fecha=payload.fecha or date.today(),
+        proceso="manual",
+        descripcion=payload.descripcion.strip(),
+        referencia_tipo="manual",
+        referencia_id=None,
+        referencia_codigo=(payload.referencia_codigo or "").strip() or None,
+        lines=lines,
+        actor=actor,
+    )
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.asiento_manual",
+        "asiento",
+        entidad_id=entry.id,
+        descripcion=f"Registró asiento manual #{entry.numero} por {entry.total_debe}",
+    )
+    db.commit()
+    loaded = (
+        db.execute(select(JournalEntry).where(JournalEntry.id == entry.id)).unique().scalar_one()
+    )
+    return _serialize_entry(loaded)
+
+
+# --- Resumen KPI -------------------------------------------------------------
+def get_summary(db: Session, tenant_id: UUID) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    cfg = db.execute(select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)).scalar_one()
+
+    invoices = list(
+        db.execute(
+            select(FiscalInvoice).where(
+                FiscalInvoice.tenant_id == tenant_id, FiscalInvoice.estado_pago != "anulada"
+            )
+        ).scalars()
+    )
+    cxp_open = [i for i in invoices if i.modo == "compra" and i.saldo_pendiente > 0]
+    cxc_open = [i for i in invoices if i.modo == "venta" and i.saldo_pendiente > 0]
+
+    products = list(
+        db.execute(
+            select(Product).where(Product.tenant_id == tenant_id, Product.activo.is_(True))
+        ).scalars()
+    )
+    inv_val = _q2(sum((p.stock_actual * p.costo_unitario for p in products), Decimal("0.00")))
+    low_stock = sum(1 for p in products if p.stock_actual <= p.stock_minimo)
+
+    accounts = list_accounts_with_balances(db, tenant_id)
+    bank_balance = _q2(
+        sum((a["saldo"] for a in accounts if a["es_banco_caja"] and a["activa"]), Decimal("0.00"))
+    )
+
+    oc_pend = db.execute(
+        select(func.count(TreasuryOrder.id)).where(
+            TreasuryOrder.tenant_id == tenant_id,
+            TreasuryOrder.modo == "compra",
+            TreasuryOrder.estado == "pendiente",
+        )
+    ).scalar_one()
+    ov_pend = db.execute(
+        select(func.count(TreasuryOrder.id)).where(
+            TreasuryOrder.tenant_id == tenant_id,
+            TreasuryOrder.modo == "venta",
+            TreasuryOrder.estado == "pendiente",
+        )
+    ).scalar_one()
+    asientos_total = db.execute(
+        select(func.count(JournalEntry.id)).where(JournalEntry.tenant_id == tenant_id)
+    ).scalar_one()
+
+    active_budgets = list(
+        db.execute(
+            select(SupplierBudget).where(
+                SupplierBudget.tenant_id == tenant_id, SupplierBudget.estado == "activo"
+            )
+        ).scalars()
+    )
+    pres_asig = _q2(sum((b.monto_asignado for b in active_budgets), Decimal("0.00")))
+    pres_ejec = _q2(sum((b.monto_ejecutado for b in active_budgets), Decimal("0.00")))
+    pres_disp = _q2(max(Decimal("0.00"), pres_asig - pres_ejec))
+
+    bancos_activos = db.execute(
+        select(func.count(BankAccount.id)).where(
+            BankAccount.tenant_id == tenant_id, BankAccount.activa.is_(True)
+        )
+    ).scalar_one()
+
+    return {
+        "moneda": cfg.moneda_defecto,
+        "cxp_pendiente": _q2(sum((i.saldo_pendiente for i in cxp_open), Decimal("0.00"))),
+        "cxp_facturas_abiertas": len(cxp_open),
+        "cxc_pendiente": _q2(sum((i.saldo_pendiente for i in cxc_open), Decimal("0.00"))),
+        "cxc_facturas_abiertas": len(cxc_open),
+        "inventario_valor": inv_val,
+        "inventario_productos": len(products),
+        "inventario_stock_bajo": low_stock,
+        "saldo_bancos_caja": bank_balance,
+        "ordenes_compra_pendientes": int(oc_pend),
+        "ordenes_venta_pendientes": int(ov_pend),
+        "asientos_total": int(asientos_total),
+        "presupuesto_asignado": pres_asig,
+        "presupuesto_ejecutado": pres_ejec,
+        "presupuesto_disponible": pres_disp,
+        "bancos_activos": int(bancos_activos),
+    }
+
+
+# --- Empresas (multi-empresa) ------------------------------------------------
+def list_companies(db: Session, tenant_id: UUID) -> Sequence[TreasuryCompany]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    return (
+        db.execute(
+            select(TreasuryCompany)
+            .where(TreasuryCompany.tenant_id == tenant_id)
+            .order_by(TreasuryCompany.nombre.asc())
+        )
+        .scalars()
+        .all()
+    )
+
+
+def create_company(
+    db: Session, tenant_id: UUID, payload: CompanyCreate, actor: Actor
+) -> TreasuryCompany:
+    ensure_defaults(db, tenant_id)
+    name = payload.nombre.strip()
+    dup = db.execute(
+        select(TreasuryCompany).where(
+            TreasuryCompany.tenant_id == tenant_id, TreasuryCompany.nombre == name
+        )
+    ).scalar_one_or_none()
+    if dup:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe la empresa «{name}»",
+        )
+    comp = TreasuryCompany(
+        tenant_id=tenant_id,
+        nombre=name,
+        rif=payload.rif.strip(),
+        moneda=payload.moneda.strip().upper(),
+    )
+    db.add(comp)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.empresa_creada",
+        "empresa",
+        entidad_id=comp.id,
+        descripcion=f"Registró empresa {comp.nombre} ({comp.rif or 'sin RIF'})",
+    )
+    db.commit()
+    db.refresh(comp)
+    return comp
+
+
+def update_company(
+    db: Session, tenant_id: UUID, company_id: UUID, payload: CompanyUpdate, actor: Actor
+) -> TreasuryCompany:
+    comp = db.execute(
+        select(TreasuryCompany).where(
+            TreasuryCompany.tenant_id == tenant_id, TreasuryCompany.id == company_id
+        )
+    ).scalar_one_or_none()
+    if comp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Empresa no encontrada")
+    if payload.nombre is not None:
+        comp.nombre = payload.nombre.strip()
+    if payload.rif is not None:
+        comp.rif = payload.rif.strip()
+    if payload.moneda is not None:
+        comp.moneda = payload.moneda.strip().upper()
+    if payload.activa is not None:
+        comp.activa = payload.activa
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.empresa_actualizada",
+        "empresa",
+        entidad_id=comp.id,
+        descripcion=f"Actualizó empresa {comp.nombre}",
+    )
+    db.commit()
+    db.refresh(comp)
+    return comp
+
+
+# --- Manejo de bancos --------------------------------------------------------
+def _account_balances_map(db: Session, tenant_id: UUID) -> dict[UUID, Decimal]:
+    return {a["id"]: Decimal(a["saldo"]) for a in list_accounts_with_balances(db, tenant_id)}
+
+
+def _serialize_bank(b: BankAccount, balances: dict[UUID, Decimal]) -> dict[str, Any]:
+    return {
+        "id": b.id,
+        "empresa_id": b.empresa_id,
+        "empresa_nombre": b.empresa.nombre if b.empresa else None,
+        "cuenta_contable_id": b.cuenta_contable_id,
+        "cuenta_contable_codigo": b.cuenta_contable.codigo if b.cuenta_contable else "",
+        "cuenta_contable_nombre": b.cuenta_contable.nombre if b.cuenta_contable else "",
+        "banco_nombre": b.banco_nombre,
+        "numero_cuenta": b.numero_cuenta,
+        "tipo_cuenta": b.tipo_cuenta,
+        "titular": b.titular,
+        "moneda": b.moneda,
+        "saldo_inicial": b.saldo_inicial,
+        "saldo_actual": balances.get(b.cuenta_contable_id, Decimal("0.00")),
+        "activa": b.activa,
+        "created_at": b.created_at,
+    }
+
+
+def list_bank_accounts(db: Session, tenant_id: UUID) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    balances = _account_balances_map(db, tenant_id)
+    rows = db.execute(
+        select(BankAccount)
+        .where(BankAccount.tenant_id == tenant_id)
+        .order_by(BankAccount.banco_nombre.asc())
+    ).scalars()
+    return [_serialize_bank(b, balances) for b in rows]
+
+
+def _next_bank_account_code(db: Session, tenant_id: UUID) -> str:
+    codes = set(
+        db.execute(select(Account.codigo).where(Account.tenant_id == tenant_id)).scalars().all()
+    )
+    for i in range(1, 999):
+        candidate = f"1.1.02.{i:02d}"
+        if candidate not in codes:
+            return candidate
+    return f"1.1.02.{len(codes) + 1}"
+
+
+def create_bank_account(
+    db: Session, tenant_id: UUID, payload: BankAccountCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    empresa_id = payload.empresa_id
+    titular = payload.titular.strip()
+    if empresa_id is not None:
+        comp = db.execute(
+            select(TreasuryCompany).where(
+                TreasuryCompany.tenant_id == tenant_id, TreasuryCompany.id == empresa_id
+            )
+        ).scalar_one_or_none()
+        if comp is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Empresa no encontrada"
+            )
+        if not titular:
+            titular = comp.nombre
+
+    created_new_acc = False
+    if payload.cuenta_contable_id is not None:
+        acc = _get_account_or_404(db, tenant_id, payload.cuenta_contable_id)
+        if not acc.es_banco_caja:
+            acc.es_banco_caja = True
+    else:
+        code = _next_bank_account_code(db, tenant_id)
+        acc = Account(
+            tenant_id=tenant_id,
+            codigo=code,
+            nombre=f"{payload.banco_nombre.strip()} ({payload.tipo_cuenta})",
+            tipo="activo",
+            naturaleza="deudora",
+            es_banco_caja=True,
+            moneda=payload.moneda.strip().upper(),
+        )
+        db.add(acc)
+        db.flush()
+        created_new_acc = True
+
+    saldo_ini = _q2(payload.saldo_inicial)
+    bank = BankAccount(
+        tenant_id=tenant_id,
+        empresa_id=empresa_id,
+        cuenta_contable_id=acc.id,
+        banco_nombre=payload.banco_nombre.strip(),
+        numero_cuenta=payload.numero_cuenta.strip(),
+        tipo_cuenta=payload.tipo_cuenta,
+        titular=titular,
+        moneda=payload.moneda.strip().upper(),
+        saldo_inicial=saldo_ini,
+    )
+    db.add(bank)
+    db.flush()
+
+    if created_new_acc and saldo_ini > Decimal("0.00"):
+        cap = db.execute(
+            select(Account).where(Account.tenant_id == tenant_id, Account.codigo == "3.1.01")
+        ).scalar_one_or_none()
+        if cap is not None:
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                fecha=date.today(),
+                proceso="apertura_banco",
+                descripcion=f"Saldo inicial cuenta bancaria {bank.banco_nombre}",
+                referencia_tipo="banco",
+                referencia_id=bank.id,
+                referencia_codigo=bank.numero_cuenta or acc.codigo,
+                lines=[
+                    (acc.id, f"Saldo inicial {bank.banco_nombre}", saldo_ini, Decimal("0.00")),
+                    (
+                        cap.id,
+                        f"Contrapartida saldo inicial {bank.banco_nombre}",
+                        Decimal("0.00"),
+                        saldo_ini,
+                    ),
+                ],
+                actor=actor,
+            )
+
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.banco_creado",
+        "banco",
+        entidad_id=bank.id,
+        descripcion=(
+            f"Registró cuenta bancaria {bank.banco_nombre} ({bank.numero_cuenta or acc.codigo})"
+        ),
+    )
+    db.commit()
+    db.refresh(bank)
+    balances = _account_balances_map(db, tenant_id)
+    return _serialize_bank(bank, balances)
+
+
+def update_bank_account(
+    db: Session, tenant_id: UUID, bank_id: UUID, payload: BankAccountUpdate, actor: Actor
+) -> dict[str, Any]:
+    bank = db.execute(
+        select(BankAccount).where(BankAccount.tenant_id == tenant_id, BankAccount.id == bank_id)
+    ).scalar_one_or_none()
+    if bank is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Cuenta bancaria no encontrada"
+        )
+    if payload.empresa_id is not None:
+        bank.empresa_id = payload.empresa_id
+    if payload.banco_nombre is not None:
+        bank.banco_nombre = payload.banco_nombre.strip()
+    if payload.numero_cuenta is not None:
+        bank.numero_cuenta = payload.numero_cuenta.strip()
+    if payload.tipo_cuenta is not None:
+        bank.tipo_cuenta = payload.tipo_cuenta
+    if payload.titular is not None:
+        bank.titular = payload.titular.strip()
+    if payload.activa is not None:
+        bank.activa = payload.activa
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.banco_actualizado",
+        "banco",
+        entidad_id=bank.id,
+        descripcion=f"Actualizó cuenta bancaria {bank.banco_nombre}",
+    )
+    db.commit()
+    db.refresh(bank)
+    balances = _account_balances_map(db, tenant_id)
+    return _serialize_bank(bank, balances)
+
+
+def _serialize_bank_movement(m: BankMovement) -> dict[str, Any]:
+    return {
+        "id": m.id,
+        "banco_id": m.banco_id,
+        "banco_nombre": m.banco.banco_nombre if m.banco else "",
+        "banco_destino_id": m.banco_destino_id,
+        "banco_destino_nombre": m.banco_destino.banco_nombre if m.banco_destino else None,
+        "tipo": m.tipo,
+        "fecha": m.fecha,
+        "monto": m.monto,
+        "referencia": m.referencia,
+        "descripcion": m.descripcion,
+        "asiento_id": m.asiento_id,
+        "created_at": m.created_at,
+    }
+
+
+def list_bank_movements(db: Session, tenant_id: UUID, *, limit: int = 120) -> list[dict[str, Any]]:
+    rows = db.execute(
+        select(BankMovement)
+        .where(BankMovement.tenant_id == tenant_id)
+        .order_by(BankMovement.created_at.desc())
+        .limit(limit)
+    ).scalars()
+    return [_serialize_bank_movement(m) for m in rows]
+
+
+def create_bank_movement(
+    db: Session, tenant_id: UUID, payload: BankMovementCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    banco = db.execute(
+        select(BankAccount).where(
+            BankAccount.tenant_id == tenant_id, BankAccount.id == payload.banco_id
+        )
+    ).scalar_one_or_none()
+    if banco is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Cuenta bancaria de origen no encontrada"
+        )
+
+    monto = _q2(payload.monto)
+    fecha = payload.fecha or date.today()
+    desc = payload.descripcion.strip()
+    ref = payload.referencia.strip()
+    banco_destino: BankAccount | None = None
+    contra_id: UUID | None = None
+
+    if payload.tipo == "transferencia":
+        if payload.banco_destino_id is None or payload.banco_destino_id == banco.id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Seleccione una cuenta bancaria destino diferente a la cuenta origen",
+            )
+        banco_destino = db.execute(
+            select(BankAccount).where(
+                BankAccount.tenant_id == tenant_id, BankAccount.id == payload.banco_destino_id
+            )
+        ).scalar_one_or_none()
+        if banco_destino is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Cuenta bancaria destino no encontrada",
+            )
+        entry_lines = [
+            (
+                banco_destino.cuenta_contable_id,
+                f"Transferencia recibida de {banco.banco_nombre} · {desc}",
+                monto,
+                Decimal("0.00"),
+            ),
+            (
+                banco.cuenta_contable_id,
+                f"Transferencia enviada a {banco_destino.banco_nombre} · {desc}",
+                Decimal("0.00"),
+                monto,
+            ),
+        ]
+    else:
+        if payload.cuenta_contrapartida_id is not None:
+            contra = _get_account_or_404(db, tenant_id, payload.cuenta_contrapartida_id)
+        else:
+            default_code = "3.1.01" if payload.tipo == "deposito" else "5.1.02"
+            found_contra = db.execute(
+                select(Account).where(
+                    Account.tenant_id == tenant_id, Account.codigo == default_code
+                )
+            ).scalar_one_or_none()
+            if found_contra is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Seleccione una cuenta contable de contrapartida",
+                )
+            contra = found_contra
+        contra_id = contra.id
+        if payload.tipo == "deposito":
+            entry_lines = [
+                (
+                    banco.cuenta_contable_id,
+                    f"Depósito en {banco.banco_nombre} · {desc}",
+                    monto,
+                    Decimal("0.00"),
+                ),
+                (contra.id, f"Contrapartida depósito · {desc}", Decimal("0.00"), monto),
+            ]
+        else:
+            entry_lines = [
+                (
+                    contra.id,
+                    f"Egreso / retiro desde {banco.banco_nombre} · {desc}",
+                    monto,
+                    Decimal("0.00"),
+                ),
+                (
+                    banco.cuenta_contable_id,
+                    f"Retiro de {banco.banco_nombre} · {desc}",
+                    Decimal("0.00"),
+                    monto,
+                ),
+            ]
+
+    entry = _post_journal(
+        db,
+        tenant_id=tenant_id,
+        fecha=fecha,
+        proceso=f"banco_{payload.tipo}",
+        descripcion=f"{payload.tipo.capitalize()} bancario · {desc}",
+        referencia_tipo="banco",
+        referencia_id=banco.id,
+        referencia_codigo=ref or banco.numero_cuenta or None,
+        lines=entry_lines,
+        actor=actor,
+    )
+
+    mov = BankMovement(
+        tenant_id=tenant_id,
+        banco_id=banco.id,
+        banco_destino_id=banco_destino.id if banco_destino else None,
+        tipo=payload.tipo,
+        fecha=fecha,
+        monto=monto,
+        referencia=ref,
+        descripcion=desc,
+        cuenta_contrapartida_id=contra_id,
+        asiento_id=entry.id,
+        creado_por=actor.id,
+    )
+    db.add(mov)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.movimiento_bancario",
+        "banco",
+        entidad_id=mov.id,
+        descripcion=f"Registró {mov.tipo} de {monto} en {banco.banco_nombre}",
+        detalles={"referencia": ref, "asiento_numero": entry.numero},
+    )
+    db.commit()
+    db.refresh(mov)
+    return _serialize_bank_movement(mov)
+
+
+# --- Presupuestos de empresas para pago a proveedores ------------------------
+def _serialize_budget(b: SupplierBudget) -> dict[str, Any]:
+    disponible = _q2(max(Decimal("0.00"), b.monto_asignado - b.monto_ejecutado))
+    pct = (
+        round(float(b.monto_ejecutado / b.monto_asignado * Decimal("100")), 1)
+        if b.monto_asignado > 0
+        else 0.0
+    )
+    return {
+        "id": b.id,
+        "empresa_id": b.empresa_id,
+        "empresa_nombre": b.empresa.nombre if b.empresa else "",
+        "empresa_rif": b.empresa.rif if b.empresa else "",
+        "nombre": b.nombre,
+        "periodo": b.periodo,
+        "categoria": b.categoria,
+        "moneda": b.moneda,
+        "monto_asignado": b.monto_asignado,
+        "monto_ejecutado": b.monto_ejecutado,
+        "monto_disponible": disponible,
+        "porcentaje_ejecutado": pct,
+        "fecha_inicio": b.fecha_inicio,
+        "fecha_fin": b.fecha_fin,
+        "estado": b.estado,
+        "notas": b.notas,
+        "created_at": b.created_at,
+    }
+
+
+def list_budgets(
+    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    stmt = select(SupplierBudget).where(SupplierBudget.tenant_id == tenant_id)
+    if empresa_id is not None:
+        stmt = stmt.where(SupplierBudget.empresa_id == empresa_id)
+    rows = db.execute(stmt.order_by(SupplierBudget.created_at.desc())).scalars()
+    return [_serialize_budget(b) for b in rows]
+
+
+def create_budget(
+    db: Session, tenant_id: UUID, payload: SupplierBudgetCreate, actor: Actor
+) -> dict[str, Any]:
+    ensure_defaults(db, tenant_id)
+    comp = db.execute(
+        select(TreasuryCompany).where(
+            TreasuryCompany.tenant_id == tenant_id, TreasuryCompany.id == payload.empresa_id
+        )
+    ).scalar_one_or_none()
+    if comp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Empresa no encontrada")
+    budget = SupplierBudget(
+        tenant_id=tenant_id,
+        empresa_id=comp.id,
+        nombre=payload.nombre.strip(),
+        periodo=payload.periodo.strip(),
+        categoria=payload.categoria.strip() or "Proveedores",
+        moneda=payload.moneda.strip().upper(),
+        monto_asignado=_q2(payload.monto_asignado),
+        monto_ejecutado=Decimal("0.00"),
+        fecha_inicio=payload.fecha_inicio or date.today(),
+        fecha_fin=payload.fecha_fin,
+        estado="activo",
+        notas=(payload.notas or "").strip() or None,
+        creado_por=actor.id,
+    )
+    db.add(budget)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.presupuesto_cargado",
+        "presupuesto",
+        entidad_id=budget.id,
+        descripcion=(
+            f"Cargó presupuesto «{budget.nombre}» para {comp.nombre} "
+            f"por {budget.monto_asignado} {budget.moneda}"
+        ),
+    )
+    db.commit()
+    db.refresh(budget)
+    return _serialize_budget(budget)
+
+
+def update_budget(
+    db: Session, tenant_id: UUID, budget_id: UUID, payload: SupplierBudgetUpdate, actor: Actor
+) -> dict[str, Any]:
+    budget = db.execute(
+        select(SupplierBudget).where(
+            SupplierBudget.tenant_id == tenant_id, SupplierBudget.id == budget_id
+        )
+    ).scalar_one_or_none()
+    if budget is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Presupuesto no encontrado"
+        )
+    if payload.nombre is not None:
+        budget.nombre = payload.nombre.strip()
+    if payload.periodo is not None:
+        budget.periodo = payload.periodo.strip()
+    if payload.categoria is not None:
+        budget.categoria = payload.categoria.strip()
+    if payload.monto_asignado is not None:
+        nuevo = _q2(payload.monto_asignado)
+        if nuevo < budget.monto_ejecutado:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"El monto asignado ({nuevo}) no puede ser menor al ya ejecutado "
+                    f"({budget.monto_ejecutado})"
+                ),
+            )
+        budget.monto_asignado = nuevo
+    if payload.fecha_fin is not None:
+        budget.fecha_fin = payload.fecha_fin
+    if payload.estado is not None:
+        budget.estado = payload.estado
+    if payload.notas is not None:
+        budget.notas = payload.notas.strip() or None
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.presupuesto_actualizado",
+        "presupuesto",
+        entidad_id=budget.id,
+        descripcion=(
+            f"Actualizó presupuesto «{budget.nombre}» ({budget.monto_asignado} {budget.moneda})"
+        ),
+    )
+    db.commit()
+    db.refresh(budget)
+    return _serialize_budget(budget)
+
+
+# --- Notas de entrega --------------------------------------------------------
+def _next_delivery_note_number(db: Session, tenant_id: UUID) -> str:
+    count = db.execute(
+        select(func.count(DeliveryNote.id)).where(DeliveryNote.tenant_id == tenant_id)
+    ).scalar_one()
+    seq = int(count) + 1
+    while True:
+        code = f"NE-{seq:06d}"
+        exists = db.execute(
+            select(DeliveryNote.id).where(
+                DeliveryNote.tenant_id == tenant_id, DeliveryNote.numero_nota == code
+            )
+        ).scalar_one_or_none()
+        if exists is None:
+            return code
+        seq += 1
+
+
+def _archive_delivery_note_to_case(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    note: DeliveryNote,
+    cfg: FiscalConfig,
+    actor: Actor,
+) -> Document | None:
+    if note.caso_id is None:
+        return None
+    case = db.execute(
+        select(Case).where(Case.tenant_id == tenant_id, Case.id == note.caso_id)
+    ).scalar_one_or_none()
+    if case is None:
+        return None
+    target_category = (
+        db.execute(
+            select(CaseCategory)
+            .where(
+                CaseCategory.tenant_id == tenant_id,
+                CaseCategory.definicion_id == case.definicion_id,
+                CaseCategory.guardar_factura_proveedor.is_(True),
+            )
+            .order_by(CaseCategory.orden.asc())
+        )
+        .scalars()
+        .first()
+    )
+    if target_category is None:
+        return None
+
+    pdf_bytes = render_delivery_note_pdf(note, cfg)
+    sha256 = hashlib.sha256(pdf_bytes).hexdigest()
+    safe_num = re.sub(r"[^A-Za-z0-9_-]+", "_", note.numero_nota).strip("_") or "nota"
+    file_name = f"nota_entrega_{safe_num}.pdf"
+    storage = get_storage()
+    storage_key = build_key(tenant_id, case.id, target_category.id, ".pdf")
+    try:
+        storage.put(
+            storage_key,
+            io.BytesIO(pdf_bytes),
+            size=len(pdf_bytes),
+            mime_type="application/pdf",
+            sha256=sha256,
+            tenant_id=tenant_id,
+        )
+    except StorageError as exc:
+        log.error("treasury.delivery_note_archive_failed", error=str(exc))
+        return None
+
+    modo_lbl = "Despacho" if note.modo == "venta" else "Recepción"
+    doc = Document(
+        tenant_id=tenant_id,
+        caso_id=case.id,
+        categoria_id=target_category.id,
+        nombre=f"Nota de entrega {note.numero_nota} ({modo_lbl})"[:256],
+        file_name=file_name[:512],
+        storage_key=storage_key,
+        mime_type="application/pdf",
+        size_bytes=len(pdf_bytes),
+        datos={
+            "numero_nota": note.numero_nota,
+            "modo": note.modo,
+            "contraparte": note.contraparte_nombre,
+            "transportista": note.transportista,
+            "estado": note.estado,
+        },
+        sha256=sha256,
+        storage_driver=storage.driver,
+        estado_revision="aprobado",
+        created_by=actor.id,
+    )
+    db.add(doc)
+    db.flush()
+    note.documento_id = doc.id
+    audit.record_by(
+        db,
+        actor,
+        "documento.cargado",
+        "documento",
+        entidad_id=doc.id,
+        caso_id=case.id,
+        documento_id=doc.id,
+        descripcion=(
+            f"Archivó automáticamente «{doc.nombre}» en {target_category.nombre} "
+            f"(expediente {case.codigo})"
+        ),
+        detalles={"archivo": file_name, "origen": "nota_entrega", "sha256": sha256},
+    )
+    return doc
+
+
+def list_delivery_notes(
+    db: Session, tenant_id: UUID, *, modo: str | None = None
+) -> Sequence[DeliveryNote]:
+    ensure_defaults(db, tenant_id)
+    db.commit()
+    stmt = select(DeliveryNote).where(DeliveryNote.tenant_id == tenant_id)
+    if modo:
+        stmt = stmt.where(DeliveryNote.modo == modo)
+    return db.execute(stmt.order_by(DeliveryNote.created_at.desc())).scalars().all()
+
+
+def create_delivery_note(
+    db: Session, tenant_id: UUID, payload: DeliveryNoteCreate, actor: Actor
+) -> DeliveryNote:
+    ensure_defaults(db, tenant_id)
+    cfg = db.execute(select(FiscalConfig).where(FiscalConfig.tenant_id == tenant_id)).scalar_one()
+
+    numero = _next_delivery_note_number(db, tenant_id)
+    fecha_emision = payload.fecha_emision or date.today()
+    items_out: list[dict[str, Any]] = []
+    total_stock_val = Decimal("0.00")
+
+    for raw in payload.items:
+        qty = _q3(raw.cantidad)
+        prod: Product | None = None
+        if raw.producto_id is not None:
+            prod = db.execute(
+                select(Product).where(Product.tenant_id == tenant_id, Product.id == raw.producto_id)
+            ).scalar_one_or_none()
+            if prod is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND, detail="Producto no encontrado"
+                )
+            sku = prod.sku
+            nombre = prod.nombre
+            unidad = prod.unidad
+        else:
+            sku = raw.sku.strip() or "ITEM"
+            nombre = raw.nombre.strip()
+            unidad = raw.unidad.strip() or "unidad"
+            if not nombre:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cada ítem debe tener un producto o descripción",
+                )
+
+        if payload.afecta_inventario and prod is not None:
+            unit_cost = prod.costo_unitario
+            val = _q2(qty * unit_cost)
+            total_stock_val += val
+            if payload.modo == "venta":
+                if prod.stock_actual < qty:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Stock insuficiente para {prod.nombre}: "
+                            f"disponible {prod.stock_actual}, solicitado {qty}"
+                        ),
+                    )
+                prod.stock_actual = _q3(prod.stock_actual - qty)
+                mov_tipo = "salida_venta"
+            else:
+                prod.stock_actual = _q3(prod.stock_actual + qty)
+                mov_tipo = "entrada_compra"
+            db.add(
+                InventoryMovement(
+                    tenant_id=tenant_id,
+                    producto_id=prod.id,
+                    tipo=mov_tipo,
+                    cantidad=qty,
+                    costo_unitario=unit_cost,
+                    valor_total=val,
+                    stock_resultante=prod.stock_actual,
+                    referencia_tipo="nota_entrega",
+                    referencia_codigo=numero,
+                    notas=f"Nota de entrega {numero} · {payload.contraparte_nombre.strip()}",
+                    creado_por=actor.id,
+                )
+            )
+
+        items_out.append(
+            {
+                "producto_id": str(prod.id) if prod else None,
+                "sku": sku,
+                "nombre": nombre,
+                "unidad": unidad,
+                "cantidad": str(qty),
+                "observacion": raw.observacion.strip(),
+            }
+        )
+
+    note = DeliveryNote(
+        tenant_id=tenant_id,
+        modo=payload.modo,
+        numero_nota=numero,
+        orden_id=payload.orden_id,
+        factura_id=payload.factura_id,
+        caso_id=payload.caso_id,
+        contraparte_nombre=payload.contraparte_nombre.strip(),
+        contraparte_rif=payload.contraparte_rif.strip(),
+        direccion_entrega=payload.direccion_entrega.strip(),
+        transportista=payload.transportista.strip(),
+        recibido_por=payload.recibido_por.strip(),
+        fecha_emision=fecha_emision,
+        fecha_entrega=(
+            payload.fecha_entrega or (fecha_emision if payload.estado == "entregada" else None)
+        ),
+        estado=payload.estado,
+        afecta_inventario=payload.afecta_inventario,
+        items=items_out,
+        observaciones=(payload.observaciones or "").strip() or None,
+        creado_por=actor.id,
+    )
+    db.add(note)
+    db.flush()
+
+    if payload.afecta_inventario and total_stock_val > 0:
+        mapping = _get_mapping(db, tenant_id, "ajuste_inventario")
+        if payload.modo == "venta":
+            entry_lines = [
+                (
+                    mapping.cuenta_haber_id,
+                    f"Despacho nota {numero}",
+                    total_stock_val,
+                    Decimal("0.00"),
+                ),
+                (
+                    mapping.cuenta_debe_id,
+                    f"Salida inventario nota {numero}",
+                    Decimal("0.00"),
+                    total_stock_val,
+                ),
+            ]
+        else:
+            entry_lines = [
+                (
+                    mapping.cuenta_debe_id,
+                    f"Recepción inventario nota {numero}",
+                    total_stock_val,
+                    Decimal("0.00"),
+                ),
+                (
+                    mapping.cuenta_haber_id,
+                    f"Contrapartida nota {numero}",
+                    Decimal("0.00"),
+                    total_stock_val,
+                ),
+            ]
+        _post_journal(
+            db,
+            tenant_id=tenant_id,
+            fecha=fecha_emision,
+            proceso="nota_entrega",
+            descripcion=f"Movimiento de inventario por nota de entrega {numero}",
+            referencia_tipo="nota_entrega",
+            referencia_id=note.id,
+            referencia_codigo=numero,
+            lines=entry_lines,
+            actor=actor,
+        )
+
+    archived_doc = _archive_delivery_note_to_case(
+        db, tenant_id=tenant_id, note=note, cfg=cfg, actor=actor
+    )
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.nota_entrega_creada",
+        "nota_entrega",
+        entidad_id=note.id,
+        caso_id=note.caso_id,
+        documento_id=archived_doc.id if archived_doc else None,
+        descripcion=(
+            f"Emitió nota de entrega {note.numero_nota} ({note.modo}) · "
+            f"{note.contraparte_nombre}"
+        ),
+        detalles={
+            "estado": note.estado,
+            "afecta_inventario": note.afecta_inventario,
+            "items": len(items_out),
+        },
+    )
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+def update_delivery_note(
+    db: Session, tenant_id: UUID, note_id: UUID, payload: DeliveryNoteUpdate, actor: Actor
+) -> DeliveryNote:
+    note = db.execute(
+        select(DeliveryNote).where(DeliveryNote.tenant_id == tenant_id, DeliveryNote.id == note_id)
+    ).scalar_one_or_none()
+    if note is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Nota de entrega no encontrada"
+        )
+    if payload.estado is not None:
+        note.estado = payload.estado
+        if payload.estado == "entregada" and note.fecha_entrega is None:
+            note.fecha_entrega = payload.fecha_entrega or date.today()
+    if payload.direccion_entrega is not None:
+        note.direccion_entrega = payload.direccion_entrega.strip()
+    if payload.transportista is not None:
+        note.transportista = payload.transportista.strip()
+    if payload.recibido_por is not None:
+        note.recibido_por = payload.recibido_por.strip()
+    if payload.fecha_entrega is not None:
+        note.fecha_entrega = payload.fecha_entrega
+    if payload.observaciones is not None:
+        note.observaciones = payload.observaciones.strip() or None
+
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.nota_entrega_actualizada",
+        "nota_entrega",
+        entidad_id=note.id,
+        caso_id=note.caso_id,
+        descripcion=f"Actualizó nota de entrega {note.numero_nota} → {note.estado}",
+    )
+    db.commit()
+    db.refresh(note)
+    return note

@@ -1,0 +1,219 @@
+{
+  "app": "http://localhost:5173",
+  "summary": [
+    {
+      "viewport": "1600",
+      "page": "02-panel",
+      "expected": "Panel de control",
+      "heading": "Panel de control",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 4,
+      "pills": 5,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "fonts",
+      "ui": true,
+      "num": true,
+      "uiComputed": "\"Plus Jakarta Sans\", system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "numComputed": "\"JetBrains Mono\", ui-monospace, \"Cascadia Mono\", Consolas, monospace",
+      "status": "loaded",
+      "externalSheets": []
+    },
+    {
+      "viewport": "1600",
+      "page": "03-diccionarios",
+      "expected": "Diccionarios documentales",
+      "heading": "Diccionarios documentales",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "03-taxonomia",
+      "expected": "Definiciones de caso",
+      "heading": "Definiciones de caso",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 1,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "04-casos",
+      "expected": "Casos y expedientes",
+      "heading": "Casos y expedientes",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 3,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "05-documentos",
+      "expected": "Documentos",
+      "heading": "Documentos",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "06-roles",
+      "expected": "Roles y permisología",
+      "heading": "Roles y permisología",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "08-rrhh",
+      "expected": "Recursos humanos",
+      "heading": "Recursos humanos",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "kpis": 0,
+      "pills": 1,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "11-menu-colapsado",
+      "expected": "Rail de iconos",
+      "collapsed": true,
+      "sidebarWidth": 78,
+      "labelOpacity": "0",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "clipped": 0
+    },
+    {
+      "viewport": "1600",
+      "page": "07-diccionarios-editor",
+      "expected": "Editor de diccionario",
+      "docWidth": 1600,
+      "viewportWidth": 1600,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "02-panel",
+      "expected": "Panel de control",
+      "heading": "Panel de control",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 4,
+      "pills": 5,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "fonts",
+      "ui": true,
+      "num": true,
+      "uiComputed": "\"Plus Jakarta Sans\", system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
+      "numComputed": "\"JetBrains Mono\", ui-monospace, \"Cascadia Mono\", Consolas, monospace",
+      "status": "loaded",
+      "externalSheets": []
+    },
+    {
+      "viewport": "1366",
+      "page": "03-diccionarios",
+      "expected": "Diccionarios documentales",
+      "heading": "Diccionarios documentales",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "03-taxonomia",
+      "expected": "Definiciones de caso",
+      "heading": "Definiciones de caso",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 1,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "04-casos",
+      "expected": "Casos y expedientes",
+      "heading": "Casos y expedientes",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 3,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "05-documentos",
+      "expected": "Documentos",
+      "heading": "Documentos",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "06-roles",
+      "expected": "Roles y permisología",
+      "heading": "Roles y permisología",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 0,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "08-rrhh",
+      "expected": "Recursos humanos",
+      "heading": "Recursos humanos",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "kpis": 0,
+      "pills": 1,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "11-menu-colapsado",
+      "expected": "Rail de iconos",
+      "collapsed": true,
+      "sidebarWidth": 78,
+      "labelOpacity": "0",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "clipped": 0
+    },
+    {
+      "viewport": "1366",
+      "page": "07-diccionarios-editor",
+      "expected": "Editor de diccionario",
+      "docWidth": 1366,
+      "viewportWidth": 1366,
+      "clipped": 0
+    }
+  ],
+  "errors": [],
+  "external": []
+}

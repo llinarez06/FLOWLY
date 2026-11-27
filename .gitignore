@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+dist/
+.vite/
+*.local
+
+# Env
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Logs
+*.log
+logs/
+
+# Storage y uploads
+storage/
+uploads/
+
+# Docker
+.dockerignore.local
+
+# Respaldos locales de refactor de UI
+frontend/_backup_ui_*/
+
+# Respaldos locales de cambios asistidos
+_backup_*/
+
+# Herramientas y cachés locales
+.dsh-tools/

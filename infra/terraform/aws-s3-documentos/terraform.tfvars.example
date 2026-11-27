@@ -1,0 +1,9 @@
+project                 = "gdd"
+environment             = "prod"
+region                  = "us-east-1"
+vpc_id                  = "vpc-0123456789abcdef0"
+private_route_table_ids = ["rtb-0aaa", "rtb-0bbb"]
+backend_task_role_name  = "gdd-prod-backend-task"
+break_glass_role_arns   = ["arn:aws:iam::111122223333:role/gdd-prod-break-glass"]
+object_lock_mode        = "GOVERNANCE"
+object_lock_days        = 365

@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+dist
+.vite
+coverage
+visual-check
+scripts
+*.local
+.env
+.env.*
+!.env.example
+Dockerfile
+Dockerfile.dev
+.dockerignore
+*.log
+_backup_ui_*/

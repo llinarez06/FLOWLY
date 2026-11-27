@@ -1,0 +1,46 @@
+"""Pure domain tests — no DB, no network."""
+
+from __future__ import annotations
+
+from app.core.security import validate_password_strength
+from app.domain.permissions import CATALOG, CATALOG_BY_MODULE, catalog_as_dict, is_known
+
+
+def test_catalog_has_expected_core_modules() -> None:
+    modules = {m.module for m in CATALOG}
+    for expected in (
+        "usuarios",
+        "rbac",
+        "taxonomia",
+        "entidades",
+        "diccionarios",
+        "documentos",
+        "productos",
+        "tareas",
+        "alertas",
+        "rrhh",
+        "pagos",
+    ):
+        assert expected in modules, f"Falta modulo {expected}"
+
+
+def test_is_known_matches_catalog() -> None:
+    assert is_known("documentos", "crear") is True
+    assert is_known("documentos", "inventar_accion") is False
+    assert is_known("modulo_inexistente", "crear") is False
+
+
+def test_catalog_dict_shape() -> None:
+    data = catalog_as_dict()
+    assert all(set(entry.keys()) == {"module", "label", "actions"} for entry in data)
+
+
+def test_password_strength_rules() -> None:
+    assert validate_password_strength("ChangeMe123!") == []
+    weak = validate_password_strength("short1")
+    assert weak, "una password corta y simple debe fallar"
+
+
+def test_catalog_by_module_index() -> None:
+    for m in CATALOG:
+        assert CATALOG_BY_MODULE[m.module] is m

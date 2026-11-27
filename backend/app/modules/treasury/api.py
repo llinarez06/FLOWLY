@@ -1,0 +1,393 @@
+"""Endpoints REST del módulo de Pagos y tesorería."""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy.orm import Session
+
+from app.core.deps import CurrentUser, get_db, require_permission
+from app.modules.treasury import service
+from app.modules.treasury.models import (
+    DeliveryNote,
+    FiscalConfig,
+    FiscalInvoice,
+    Product,
+    TreasuryCompany,
+    TreasuryOrder,
+)
+from app.modules.treasury.schemas import (
+    AccountCreate,
+    AccountingMappingRead,
+    AccountingMappingUpsert,
+    AccountRead,
+    AccountUpdate,
+    BankAccountCreate,
+    BankAccountRead,
+    BankAccountUpdate,
+    BankMovementCreate,
+    BankMovementRead,
+    CompanyCreate,
+    CompanyRead,
+    CompanyUpdate,
+    DeliveryNoteCreate,
+    DeliveryNoteRead,
+    DeliveryNoteUpdate,
+    FiscalConfigRead,
+    FiscalConfigUpdate,
+    InventoryMovementRead,
+    InvoiceRead,
+    JournalEntryRead,
+    ManualJournalCreate,
+    OrderCreate,
+    OrderInvoiceRequest,
+    OrderRead,
+    PaymentCreate,
+    PaymentRead,
+    ProductCreate,
+    ProductRead,
+    ProductUpdate,
+    StockAdjustCreate,
+    SupplierBudgetCreate,
+    SupplierBudgetRead,
+    SupplierBudgetUpdate,
+    TreasurySummary,
+)
+
+router = APIRouter(prefix="/treasury", tags=["treasury"])
+
+
+# --- Resumen KPI -------------------------------------------------------------
+@router.get("/summary", response_model=TreasurySummary)
+def summary(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.get_summary(db, current.tenant_id)
+
+
+# --- Plan de cuentas ---------------------------------------------------------
+@router.get("/accounts", response_model=list[AccountRead])
+def list_accounts(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_accounts_with_balances(db, current.tenant_id)
+
+
+@router.post("/accounts", response_model=AccountRead, status_code=status.HTTP_201_CREATED)
+def create_account(
+    payload: AccountCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_account(db, current.tenant_id, payload, current)
+
+
+@router.patch("/accounts/{account_id}", response_model=AccountRead)
+def update_account(
+    account_id: UUID,
+    payload: AccountUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.update_account(db, current.tenant_id, account_id, payload, current)
+
+
+# --- Mapeo contable ----------------------------------------------------------
+@router.get("/mappings", response_model=list[AccountingMappingRead])
+def list_mappings(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_mappings(db, current.tenant_id)
+
+
+@router.put("/mappings", response_model=AccountingMappingRead)
+def upsert_mapping(
+    payload: AccountingMappingUpsert,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.upsert_mapping(db, current.tenant_id, payload, current)
+
+
+# --- Configuración fiscal dinámica -------------------------------------------
+@router.get("/fiscal-config", response_model=FiscalConfigRead)
+def get_fiscal_config(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> FiscalConfig:
+    return service.get_fiscal_config(db, current.tenant_id)
+
+
+@router.put("/fiscal-config", response_model=FiscalConfigRead)
+def update_fiscal_config(
+    payload: FiscalConfigUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> FiscalConfig:
+    return service.update_fiscal_config(db, current.tenant_id, payload, current)
+
+
+# --- Inventario --------------------------------------------------------------
+@router.get("/products", response_model=list[ProductRead])
+def list_products(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[Product]:
+    return list(service.list_products(db, current.tenant_id))
+
+
+@router.post("/products", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
+def create_product(
+    payload: ProductCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> Product:
+    return service.create_product(db, current.tenant_id, payload, current)
+
+
+@router.patch("/products/{product_id}", response_model=ProductRead)
+def update_product(
+    product_id: UUID,
+    payload: ProductUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> Product:
+    return service.update_product(db, current.tenant_id, product_id, payload, current)
+
+
+@router.post("/products/{product_id}/adjust", response_model=ProductRead)
+def adjust_stock(
+    product_id: UUID,
+    payload: StockAdjustCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> Product:
+    return service.adjust_stock(db, current.tenant_id, product_id, payload, current)
+
+
+@router.get("/inventory/movements", response_model=list[InventoryMovementRead])
+def list_movements(
+    limit: int = Query(default=100, ge=1, le=500),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_inventory_movements(db, current.tenant_id, limit=limit)
+
+
+# --- Órdenes (compra / venta) ------------------------------------------------
+@router.get("/orders", response_model=list[OrderRead])
+def list_orders(
+    modo: str | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[TreasuryOrder]:
+    return list(service.list_orders(db, current.tenant_id, modo=modo))
+
+
+@router.post("/orders", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
+def create_order(
+    payload: OrderCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> TreasuryOrder:
+    return service.create_order(db, current.tenant_id, payload, current)
+
+
+@router.post("/orders/{order_id}/invoice", response_model=InvoiceRead)
+def invoice_order(
+    order_id: UUID,
+    payload: OrderInvoiceRequest,
+    current: CurrentUser = Depends(require_permission("pagos", "aprobar")),
+    db: Session = Depends(get_db),
+) -> FiscalInvoice:
+    return service.invoice_order(db, current.tenant_id, order_id, payload, current)
+
+
+# --- Facturas fiscales + CxP / CxC -------------------------------------------
+@router.get("/invoices", response_model=list[InvoiceRead])
+def list_invoices(
+    modo: str | None = Query(default=None),
+    estado_pago: str | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[FiscalInvoice]:
+    return list(service.list_invoices(db, current.tenant_id, modo=modo, estado_pago=estado_pago))
+
+
+# --- Pagos a proveedores y cobros a clientes ---------------------------------
+@router.get("/payments", response_model=list[PaymentRead])
+def list_payments(
+    tipo: str | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_payments(db, current.tenant_id, tipo=tipo)
+
+
+@router.post("/payments", response_model=PaymentRead, status_code=status.HTTP_201_CREATED)
+def register_payment(
+    payload: PaymentCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.register_payment(db, current.tenant_id, payload, current)
+
+
+# --- Libro diario (Asientos contables) ---------------------------------------
+@router.get("/journal", response_model=list[JournalEntryRead])
+def list_journal(
+    limit: int = Query(default=100, ge=1, le=500),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_journal_entries(db, current.tenant_id, limit=limit)
+
+
+@router.post("/journal", response_model=JournalEntryRead, status_code=status.HTTP_201_CREATED)
+def create_journal(
+    payload: ManualJournalCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_manual_entry(db, current.tenant_id, payload, current)
+
+
+# --- Empresas (multi-empresa para presupuestos y bancos) ---------------------
+@router.get("/companies", response_model=list[CompanyRead])
+def list_companies(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[TreasuryCompany]:
+    return list(service.list_companies(db, current.tenant_id))
+
+
+@router.post("/companies", response_model=CompanyRead, status_code=status.HTTP_201_CREATED)
+def create_company(
+    payload: CompanyCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> TreasuryCompany:
+    return service.create_company(db, current.tenant_id, payload, current)
+
+
+@router.patch("/companies/{company_id}", response_model=CompanyRead)
+def update_company(
+    company_id: UUID,
+    payload: CompanyUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> TreasuryCompany:
+    return service.update_company(db, current.tenant_id, company_id, payload, current)
+
+
+# --- Manejo de bancos --------------------------------------------------------
+@router.get("/banks", response_model=list[BankAccountRead])
+def list_banks(
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_bank_accounts(db, current.tenant_id)
+
+
+@router.post("/banks", response_model=BankAccountRead, status_code=status.HTTP_201_CREATED)
+def create_bank(
+    payload: BankAccountCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_bank_account(db, current.tenant_id, payload, current)
+
+
+@router.patch("/banks/{bank_id}", response_model=BankAccountRead)
+def update_bank(
+    bank_id: UUID,
+    payload: BankAccountUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.update_bank_account(db, current.tenant_id, bank_id, payload, current)
+
+
+@router.get("/bank-movements", response_model=list[BankMovementRead])
+def list_bank_movements(
+    limit: int = Query(default=120, ge=1, le=500),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_bank_movements(db, current.tenant_id, limit=limit)
+
+
+@router.post(
+    "/bank-movements", response_model=BankMovementRead, status_code=status.HTTP_201_CREATED
+)
+def create_bank_movement(
+    payload: BankMovementCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_bank_movement(db, current.tenant_id, payload, current)
+
+
+# --- Presupuestos de empresas para pago a proveedores ------------------------
+@router.get("/budgets", response_model=list[SupplierBudgetRead])
+def list_budgets(
+    empresa_id: UUID | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_budgets(db, current.tenant_id, empresa_id=empresa_id)
+
+
+@router.post("/budgets", response_model=SupplierBudgetRead, status_code=status.HTTP_201_CREATED)
+def create_budget(
+    payload: SupplierBudgetCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_budget(db, current.tenant_id, payload, current)
+
+
+@router.patch("/budgets/{budget_id}", response_model=SupplierBudgetRead)
+def update_budget(
+    budget_id: UUID,
+    payload: SupplierBudgetUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.update_budget(db, current.tenant_id, budget_id, payload, current)
+
+
+# --- Notas de entrega --------------------------------------------------------
+@router.get("/delivery-notes", response_model=list[DeliveryNoteRead])
+def list_delivery_notes(
+    modo: str | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[DeliveryNote]:
+    return list(service.list_delivery_notes(db, current.tenant_id, modo=modo))
+
+
+@router.post(
+    "/delivery-notes", response_model=DeliveryNoteRead, status_code=status.HTTP_201_CREATED
+)
+def create_delivery_note(
+    payload: DeliveryNoteCreate,
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> DeliveryNote:
+    return service.create_delivery_note(db, current.tenant_id, payload, current)
+
+
+@router.patch("/delivery-notes/{note_id}", response_model=DeliveryNoteRead)
+def update_delivery_note(
+    note_id: UUID,
+    payload: DeliveryNoteUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> DeliveryNote:
+    return service.update_delivery_note(db, current.tenant_id, note_id, payload, current)

@@ -1,0 +1,168 @@
+/**
+ * Zustand auth store — kept small on purpose.
+ * Tokens live in memory (not localStorage) to reduce XSS blast radius;
+ * the refresh token is re-used in-tab via zustand persistence to sessionStorage
+ * so a refresh survives page reload but not a browser restart.
+ *
+ * `bootstrap()` restores the session after a reload: if there is a persisted
+ * refresh token but no access token, it performs a silent refresh and reloads
+ * the profile before the router decides where to send the user.
+ */
+import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+
+const BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1';
+
+// StrictMode (dev) ejecuta bootstrap() dos veces. Sin deduplicación, las dos
+// llamadas usan el mismo refresh token, la primera lo rota y la segunda recibe
+// 401, cerrando la sesión. Compartimos la promesa en vuelo.
+let refreshInFlight: Promise<boolean> | null = null;
+
+type LoginResponse = {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  must_change_password: boolean;
+};
+
+type Me = {
+  id: string;
+  tenant_id: string;
+  email: string;
+  full_name: string;
+  role_ids: string[];
+  is_super_admin: boolean;
+};
+
+interface AuthState {
+  accessToken: string | null;
+  refreshToken: string | null;
+  me: Me | null;
+  mustChangePassword: boolean;
+  booted: boolean;
+  login: (tenantSlug: string, email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+  silentRefresh: () => Promise<boolean>;
+  loadMe: () => Promise<void>;
+  bootstrap: () => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+}
+
+export const useAuth = create<AuthState>()(
+  persist(
+    (set, get) => ({
+      accessToken: null,
+      refreshToken: null,
+      me: null,
+      mustChangePassword: false,
+      booted: false,
+
+      async login(tenantSlug, email, password) {
+        const resp = await fetch(`${BASE_URL}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenant_slug: tenantSlug, email, password }),
+        });
+        if (!resp.ok) {
+          const body = await resp.json().catch(() => ({}));
+          throw new Error(body.detail || 'Credenciales invalidas');
+        }
+        const t: LoginResponse = await resp.json();
+        set({
+          accessToken: t.access_token,
+          refreshToken: t.refresh_token,
+          mustChangePassword: t.must_change_password,
+        });
+        await get().loadMe();
+      },
+
+      async logout() {
+        const rt = get().refreshToken;
+        if (rt) {
+          await fetch(`${BASE_URL}/auth/logout`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: rt }),
+          }).catch(() => undefined);
+        }
+        set({ accessToken: null, refreshToken: null, me: null, mustChangePassword: false });
+      },
+
+      async silentRefresh() {
+        if (refreshInFlight) return refreshInFlight;
+        const run = (async () => {
+          const rt = get().refreshToken;
+          if (!rt) return false;
+          const resp = await fetch(`${BASE_URL}/auth/refresh`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refresh_token: rt }),
+          });
+          if (!resp.ok) {
+            set({ accessToken: null, refreshToken: null, me: null });
+            return false;
+          }
+          const t: LoginResponse = await resp.json();
+          set({ accessToken: t.access_token, refreshToken: t.refresh_token });
+          return true;
+        })();
+        refreshInFlight = run;
+        try {
+          return await run;
+        } finally {
+          refreshInFlight = null;
+        }
+      },
+
+      async loadMe() {
+        const at = get().accessToken;
+        if (!at) return;
+        const resp = await fetch(`${BASE_URL}/auth/me`, {
+          headers: { Authorization: `Bearer ${at}` },
+        });
+        if (resp.ok) set({ me: (await resp.json()) as Me });
+      },
+
+      async bootstrap() {
+        try {
+          if (!get().accessToken && get().refreshToken) {
+            await get().silentRefresh();
+          }
+          if (get().accessToken) {
+            await get().loadMe();
+          }
+        } catch {
+          // fallo de red o refresh inválido → se trata como sesión no iniciada
+        } finally {
+          set({ booted: true });
+        }
+      },
+
+      async changePassword(currentPassword, newPassword) {
+        const at = get().accessToken;
+        if (!at) throw new Error('Sesión no válida. Inicia sesión de nuevo.');
+        const resp = await fetch(`${BASE_URL}/auth/change-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${at}` },
+          body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+        });
+        if (!resp.ok) {
+          const body = await resp.json().catch(() => ({}));
+          const detail = body.detail;
+          throw new Error(
+            typeof detail === 'string' ? detail : 'No se pudo cambiar la contraseña',
+          );
+        }
+        set({ mustChangePassword: false });
+      },
+    }),
+    {
+      name: 'gdd-auth',
+      storage: createJSONStorage(() => sessionStorage),
+      partialize: (s) => ({
+        refreshToken: s.refreshToken,
+        mustChangePassword: s.mustChangePassword,
+      }),
+    },
+  ),
+);

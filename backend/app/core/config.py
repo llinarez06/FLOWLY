@@ -80,6 +80,11 @@ class Settings(BaseSettings):
     OCR_TIMEOUT_SECONDS: int = 40
     TESSERACT_CMD: str = ""
 
+    # --- Asistente IA (Gemini) ---
+    GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_TIMEOUT_SECONDS: int = 30
+
     # --- Seed inicial ---
     SEED_TENANT_SLUG: str = "demo"
     SEED_TENANT_NAME: str = "Tenant Demo"

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } fr
 import { useAuth } from '../core/auth';
 import { Icon, type IconName } from '../components/Icon';
 import { FlowlyMark, FlowlyWordmark } from '../components/FlowlyLogo';
+import { HelpChatbot } from '../components/HelpChatbot';
 
 type NavItem = {
   to: string;
@@ -307,6 +308,7 @@ export function Layout() {
           <Outlet />
         </div>
       </main>
+      <HelpChatbot />
     </div>
   );
 }

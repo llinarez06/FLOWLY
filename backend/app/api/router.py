@@ -16,6 +16,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.modules.alerts.api import router as alerts_router
+from app.modules.assistant.api import router as assistant_router
 from app.modules.audit.api import router as audit_router
 from app.modules.auth.api import router as auth_router
 from app.modules.cases.api import router as cases_router
@@ -48,5 +49,6 @@ api_router.include_router(alerts_router)
 api_router.include_router(reports_router)
 api_router.include_router(audit_router)
 api_router.include_router(treasury_router)
+api_router.include_router(assistant_router)
 
 __all__ = ["api_router"]

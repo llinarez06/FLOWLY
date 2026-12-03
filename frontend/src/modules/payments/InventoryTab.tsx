@@ -14,6 +14,7 @@ import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 
 type Props = {
+  companyId: string;
   products: Product[];
   movements: InventoryMovement[];
   currency: string;
@@ -21,7 +22,15 @@ type Props = {
   onNotice: (msg: string) => void;
 };
 
-export function InventoryTab({ products, movements, currency, onRefresh, onNotice }: Props) {
+export function InventoryTab({
+  companyId,
+  products,
+  movements,
+  currency,
+  onRefresh,
+  onNotice,
+}: Props) {
+  const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
   const [sku, setSku] = useState('');
@@ -89,7 +98,7 @@ export function InventoryTab({ products, movements, currency, onRefresh, onNotic
     setFormError(null);
     try {
       if (editing === 'new') {
-        await apiPost('/treasury/products', {
+        await apiPost(`/treasury/products${companyQuery}`, {
           sku: sku.trim(),
           nombre: nombre.trim(),
           descripcion: descripcion.trim() || null,

@@ -5847,9 +5847,89 @@ tr.row-click:hover .cell-link .cell-main,
 }
 
 @media print {
-  .toast-host {
+  .toast-host,
+  .company-bar {
     display: none !important;
   }
+}
+
+/* --------------------------------------------------------------------------
+   Barra de selección de empresa activa (Multiempresa en Pagos y tesorería)
+   -------------------------------------------------------------------------- */
+.company-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1.25rem;
+  padding: 0.85rem 1.15rem;
+  margin-bottom: 1.1rem;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.84), rgba(240, 253, 250, 0.72));
+  border: 1px solid rgba(13, 148, 136, 0.22);
+}
+
+.company-bar-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem 1rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.company-bar-ico {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 12px;
+  background: rgba(13, 148, 136, 0.12);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.company-bar-select {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: min(320px, 100%);
+}
+
+.company-bar-select label {
+  font-size: 11px;
+  font-weight: var(--w-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-500);
+}
+
+.company-bar-select select {
+  font-weight: var(--w-semibold);
+  color: var(--ink-900);
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(13, 148, 136, 0.28);
+}
+
+.company-bar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  font-size: var(--fs-secondary);
+  color: var(--ink-600);
+}
+
+.company-bar-addr {
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.company-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
 }
 
 @media print {

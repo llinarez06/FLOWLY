@@ -20,6 +20,7 @@ import { Modal } from '../../components/Modal';
 import { DeliveryNoteModal } from './DeliveryNoteModal';
 
 type Props = {
+  companyId: string;
   mode: TreasuryMode;
   notes: DeliveryNote[];
   orders: TreasuryOrder[];
@@ -50,6 +51,7 @@ function extractCaseRif(item: Case): string {
 }
 
 export function DeliveryNotesTab({
+  companyId,
   mode,
   notes,
   orders,
@@ -60,6 +62,7 @@ export function DeliveryNotesTab({
   onRefresh,
   onNotice,
 }: Props) {
+  const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
   const [filter, setFilter] = useState<'todas' | 'venta' | 'compra' | 'pendientes' | 'entregada'>(
     'todas',
   );
@@ -241,7 +244,7 @@ export function DeliveryNotesTab({
     try {
       const ordenId = dnSourceKey.startsWith('ord:') ? dnSourceKey.slice(4) : null;
       const facturaId = dnSourceKey.startsWith('inv:') ? dnSourceKey.slice(4) : null;
-      const created = await apiPost<DeliveryNote>('/treasury/delivery-notes', {
+      const created = await apiPost<DeliveryNote>(`/treasury/delivery-notes${companyQuery}`, {
         modo: dnMode,
         orden_id: ordenId,
         factura_id: facturaId,

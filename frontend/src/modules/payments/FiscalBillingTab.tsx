@@ -14,13 +14,15 @@ import { Icon } from '../../components/Icon';
 import { InvoiceModal } from './InvoiceModal';
 
 type Props = {
+  companyId: string;
   config: FiscalConfig | null;
   invoices: FiscalInvoice[];
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
 };
 
-export function FiscalBillingTab({ config, invoices, onRefresh, onNotice }: Props) {
+export function FiscalBillingTab({ companyId, config, invoices, onRefresh, onNotice }: Props) {
+  const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
   const [filterMode, setFilterMode] = useState<'todas' | 'venta' | 'compra'>('todas');
   const [viewing, setViewing] = useState<FiscalInvoice | null>(null);
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -85,7 +87,7 @@ export function FiscalBillingTab({ config, invoices, onRefresh, onNotice }: Prop
     setSaving(true);
     setError(null);
     try {
-      await apiPut('/treasury/fiscal-config', {
+      await apiPut(`/treasury/fiscal-config${companyQuery}`, {
         razon_social: razon.trim(),
         rif: rif.trim(),
         direccion_fiscal: direccion.trim(),

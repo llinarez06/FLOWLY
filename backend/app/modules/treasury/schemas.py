@@ -318,12 +318,18 @@ class PaymentRead(BaseModel):
 class CompanyCreate(BaseModel):
     nombre: str = Field(min_length=2, max_length=200)
     rif: str = Field(default="", max_length=32)
+    direccion_fiscal: str = ""
+    telefono: str = Field(default="", max_length=64)
+    correo: str = Field(default="", max_length=160)
     moneda: str = Field(default="VES", min_length=2, max_length=8)
 
 
 class CompanyUpdate(BaseModel):
     nombre: str | None = Field(default=None, min_length=2, max_length=200)
     rif: str | None = Field(default=None, max_length=32)
+    direccion_fiscal: str | None = None
+    telefono: str | None = Field(default=None, max_length=64)
+    correo: str | None = Field(default=None, max_length=160)
     moneda: str | None = Field(default=None, min_length=2, max_length=8)
     activa: bool | None = None
 
@@ -334,6 +340,9 @@ class CompanyRead(BaseModel):
     id: UUID
     nombre: str
     rif: str
+    direccion_fiscal: str = ""
+    telefono: str = ""
+    correo: str = ""
     moneda: str
     activa: bool
     created_at: datetime

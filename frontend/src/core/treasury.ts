@@ -208,6 +208,9 @@ export type TreasuryCompany = {
   id: string;
   nombre: string;
   rif: string;
+  direccion_fiscal: string;
+  telefono: string;
+  correo: string;
   moneda: string;
   activa: boolean;
   created_at: string;

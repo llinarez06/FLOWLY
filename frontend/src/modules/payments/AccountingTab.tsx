@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, apiPatch, apiPost, apiPut } from '../../core/api';
 import { toast } from '../../core/toast';
 import { formatDate } from '../../core/taxonomy';
@@ -18,6 +18,7 @@ import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 
 type Props = {
+  companyId: string;
   accounts: Account[];
   mappings: AccountingMapping[];
   entries: JournalEntry[];
@@ -31,6 +32,7 @@ type SubTab = 'cuentas' | 'mapeo' | 'diario';
 type DraftLine = { cuenta_id: string; descripcion: string; debe: string; haber: string };
 
 export function AccountingTab({
+  companyId,
   accounts,
   mappings,
   entries,
@@ -38,6 +40,7 @@ export function AccountingTab({
   onRefresh,
   onNotice,
 }: Props) {
+  const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
   const [sub, setSub] = useState<SubTab>('cuentas');
   const [editingAcc, setEditingAcc] = useState<Account | 'new' | null>(null);
   const [accCode, setAccCode] = useState('');
@@ -52,6 +55,10 @@ export function AccountingTab({
   const [mapDrafts, setMapDrafts] = useState<
     Record<string, { debe: string; haber: string; impuesto: string }>
   >({});
+
+  useEffect(() => {
+    setMapDrafts({});
+  }, [companyId]);
 
   const [manualOpen, setManualOpen] = useState(false);
   const [manDesc, setManDesc] = useState('');
@@ -92,7 +99,7 @@ export function AccountingTab({
     setError(null);
     try {
       if (editingAcc === 'new') {
-        await apiPost('/treasury/accounts', {
+        await apiPost(`/treasury/accounts${companyQuery}`, {
           codigo: accCode.trim(),
           nombre: accName.trim(),
           tipo: accType,
@@ -142,7 +149,7 @@ export function AccountingTab({
     setSaving(true);
     setError(null);
     try {
-      await apiPut('/treasury/mappings', {
+      await apiPut(`/treasury/mappings${companyQuery}`, {
         proceso: m.proceso as MappingProcess,
         descripcion: m.descripcion,
         cuenta_debe_id: cur.debe,
@@ -181,7 +188,7 @@ export function AccountingTab({
     setSaving(true);
     setError(null);
     try {
-      await apiPost('/treasury/journal', {
+      await apiPost(`/treasury/journal${companyQuery}`, {
         descripcion: manDesc.trim(),
         referencia_codigo: manRef.trim() || null,
         lineas: payloadLines,

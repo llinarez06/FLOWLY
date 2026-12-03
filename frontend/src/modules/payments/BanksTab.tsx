@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ApiError, apiPatch, apiPost } from '../../core/api';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
@@ -21,6 +21,7 @@ import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 
 type Props = {
+  companyId: string;
   companies: TreasuryCompany[];
   accounts: Account[];
   banks: BankAccount[];
@@ -32,6 +33,7 @@ type Props = {
 };
 
 export function BanksTab({
+  companyId,
   companies,
   accounts,
   banks,
@@ -41,7 +43,16 @@ export function BanksTab({
   onRefresh,
   onNotice,
 }: Props) {
+  const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
+  const activeCompany = useMemo(
+    () => companies.find((c) => c.id === companyId) ?? companies[0] ?? null,
+    [companies, companyId],
+  );
   const [selectedBankId, setSelectedBankId] = useState<string>('todos');
+
+  useEffect(() => {
+    setSelectedBankId('todos');
+  }, [companyId]);
 
   // Modal: Nueva / editar cuenta bancaria
   const [editingBank, setEditingBank] = useState<BankAccount | 'new' | null>(null);
@@ -137,11 +148,11 @@ export function BanksTab({
 
   function openNewBank() {
     setEditingBank('new');
-    setBkEmpresaId(companies[0]?.id ?? '');
+    setBkEmpresaId(activeCompany?.id ?? '');
     setBkName('');
     setBkNumber('');
     setBkType('corriente');
-    setBkHolder(companies[0]?.nombre ?? '');
+    setBkHolder(activeCompany?.nombre ?? '');
     setBkCurrency(currency);
     setBkInitial('0');
     setBkAccId('');
@@ -172,8 +183,8 @@ export function BanksTab({
     setBkError(null);
     try {
       if (editingBank === 'new') {
-        const created = await apiPost<BankAccount>('/treasury/banks', {
-          empresa_id: bkEmpresaId || null,
+        const created = await apiPost<BankAccount>(`/treasury/banks${companyQuery}`, {
+          empresa_id: bkEmpresaId || companyId || null,
           cuenta_contable_id: bkAccId || null,
           banco_nombre: bkName.trim(),
           numero_cuenta: bkNumber.trim(),

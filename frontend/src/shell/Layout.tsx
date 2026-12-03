@@ -40,6 +40,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     label: 'Configuración',
     items: [
+      { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true },
       { to: '/workflows', icon: 'workflow', label: 'Workflows', ready: true },
       { to: '/taxonomy', icon: 'sliders-horizontal', label: 'Definiciones de caso', ready: true },
       { to: '/dictionaries', icon: 'database', label: 'Diccionarios documentales', ready: true },

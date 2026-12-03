@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError, apiPatch, apiPost } from '../../core/api';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
@@ -13,6 +14,7 @@ import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 
 type Props = {
+  companyId: string;
   companies: TreasuryCompany[];
   budgets: SupplierBudget[];
   currency: string;
@@ -20,8 +22,18 @@ type Props = {
   onNotice: (msg: string) => void;
 };
 
-export function BudgetsTab({ companies, budgets, currency, onRefresh, onNotice }: Props) {
-  const [companyFilter, setCompanyFilter] = useState<string>('todas');
+export function BudgetsTab({
+  companyId,
+  companies,
+  budgets,
+  currency,
+  onRefresh,
+  onNotice,
+}: Props) {
+  const activeCompany = useMemo(
+    () => companies.find((c) => c.id === companyId) ?? companies[0] ?? null,
+    [companies, companyId],
+  );
 
   // Modal: Nueva empresa
   const [compOpen, setCompOpen] = useState(false);
@@ -46,10 +58,7 @@ export function BudgetsTab({ companies, budgets, currency, onRefresh, onNotice }
   const [bSaving, setBSaving] = useState(false);
   const [bError, setBError] = useState<string | null>(null);
 
-  const visibleBudgets = useMemo(() => {
-    if (companyFilter === 'todas') return budgets;
-    return budgets.filter((b) => b.empresa_id === companyFilter);
-  }, [budgets, companyFilter]);
+  const visibleBudgets = budgets;
 
   const totals = useMemo(() => {
     const active = visibleBudgets.filter((b) => b.estado === 'activo');
@@ -94,8 +103,7 @@ export function BudgetsTab({ companies, budgets, currency, onRefresh, onNotice }
   }
 
   function openNewBudget() {
-    const defaultCompany =
-      companyFilter !== 'todas' ? companyFilter : (companies[0]?.id ?? '');
+    const defaultCompany = companyId || (companies[0]?.id ?? '');
     setEditingBudget('new');
     setBEmpresaId(defaultCompany);
     setBNombre('');
@@ -192,6 +200,9 @@ export function BudgetsTab({ companies, budgets, currency, onRefresh, onNotice }
             </p>
           </div>
           <div className="actions-row">
+            <Link to="/companies" className="ghost btn-inline">
+              <Icon name="sliders-horizontal" size={15} /> Configurar empresas
+            </Link>
             <button type="button" className="ghost btn-inline" onClick={openNewCompany}>
               <Icon name="building-2" size={15} /> Nueva empresa
             </button>
@@ -206,28 +217,13 @@ export function BudgetsTab({ companies, budgets, currency, onRefresh, onNotice }
           </div>
         </div>
 
-        <div className="status-chips" style={{ marginTop: '0.85rem' }}>
-          <button
-            type="button"
-            className={`status-chip${companyFilter === 'todas' ? ' on' : ''}`}
-            onClick={() => setCompanyFilter('todas')}
-          >
-            Todas las empresas ({companies.length})
-          </button>
-          {companies.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`status-chip${companyFilter === c.id ? ' on' : ''}`}
-              onClick={() => setCompanyFilter(c.id)}
-            >
-              {c.nombre}
-              {c.rif ? ` · ${c.rif}` : ''}
-            </button>
-          ))}
-        </div>
-
         <div className="fiscal-summary-strip" style={{ marginTop: '0.85rem' }}>
+          {activeCompany && (
+            <span>
+              Empresa activa: <strong>{activeCompany.nombre}</strong>
+              {activeCompany.rif ? ` · ${activeCompany.rif}` : ''}
+            </span>
+          )}
           <span>
             Partidas activas: <strong>{totals.count}</strong>
           </span>

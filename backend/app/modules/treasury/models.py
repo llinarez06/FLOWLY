@@ -31,7 +31,9 @@ from app.modules.documents.models import Document
 class Account(Base):
     __tablename__ = "tesoreria_cuentas"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "codigo", name="uq_tesoreria_cuentas_tenant_codigo"),
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "codigo", name="uq_tesoreria_cuentas_emp_codigo"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -39,6 +41,11 @@ class Account(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     codigo: Mapped[str] = mapped_column(String(32), nullable=False)
     nombre: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -58,7 +65,9 @@ class Account(Base):
 class AccountingMapping(Base):
     __tablename__ = "tesoreria_mapeo_contable"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "proceso", name="uq_tesoreria_mapeo_tenant_proceso"),
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "proceso", name="uq_tesoreria_mapeo_emp_proceso"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -66,6 +75,11 @@ class AccountingMapping(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     proceso: Mapped[str] = mapped_column(String(40), nullable=False)
     descripcion: Mapped[str] = mapped_column(String(256), nullable=False, default="")
@@ -99,13 +113,20 @@ class AccountingMapping(Base):
 
 class FiscalConfig(Base):
     __tablename__ = "tesoreria_config_fiscal"
-    __table_args__ = (UniqueConstraint("tenant_id", name="uq_tesoreria_config_fiscal_tenant"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "empresa_id", name="uq_tesoreria_config_fiscal_emp"),
+    )
 
     id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     razon_social: Mapped[str] = mapped_column(
         String(200), nullable=False, default="Mi Empresa C.A."
@@ -136,7 +157,7 @@ class FiscalConfig(Base):
 class Product(Base):
     __tablename__ = "inventario_productos"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "sku", name="uq_inventario_productos_tenant_sku"),
+        UniqueConstraint("tenant_id", "empresa_id", "sku", name="uq_inventario_productos_emp_sku"),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -144,6 +165,11 @@ class Product(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     sku: Mapped[str] = mapped_column(String(64), nullable=False)
     nombre: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -181,6 +207,11 @@ class InventoryMovement(Base):
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
     )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     producto_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("inventario_productos.id", ondelete="CASCADE"),
@@ -212,7 +243,9 @@ class InventoryMovement(Base):
 class TreasuryOrder(Base):
     __tablename__ = "tesoreria_ordenes"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "codigo", name="uq_tesoreria_ordenes_tenant_codigo"),
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "codigo", name="uq_tesoreria_ordenes_emp_codigo"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -220,6 +253,11 @@ class TreasuryOrder(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     modo: Mapped[str] = mapped_column(String(16), nullable=False)  # compra | venta
     codigo: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -259,6 +297,11 @@ class FiscalInvoice(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     modo: Mapped[str] = mapped_column(String(16), nullable=False)  # compra | venta
     orden_id: Mapped[UUID | None] = mapped_column(
@@ -323,7 +366,9 @@ class FiscalInvoice(Base):
 class JournalEntry(Base):
     __tablename__ = "tesoreria_asientos"
     __table_args__ = (
-        UniqueConstraint("tenant_id", "numero", name="uq_tesoreria_asientos_tenant_numero"),
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "numero", name="uq_tesoreria_asientos_emp_numero"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
@@ -331,6 +376,11 @@ class JournalEntry(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     numero: Mapped[int] = mapped_column(Integer, nullable=False)
     fecha: Mapped[date] = mapped_column(Date, nullable=False)
@@ -366,6 +416,11 @@ class JournalLine(Base):
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
     )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
     asiento_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("tesoreria_asientos.id", ondelete="CASCADE"),
@@ -392,6 +447,11 @@ class PaymentRecord(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     tipo: Mapped[str] = mapped_column(String(24), nullable=False)  # pago_proveedor | cobro_cliente
     factura_id: Mapped[UUID] = mapped_column(
@@ -445,6 +505,9 @@ class TreasuryCompany(Base):
     )
     nombre: Mapped[str] = mapped_column(String(200), nullable=False)
     rif: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    direccion_fiscal: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    telefono: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    correo: Mapped[str] = mapped_column(String(160), nullable=False, default="")
     moneda: Mapped[str] = mapped_column(String(8), nullable=False, default="VES")
     activa: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -502,6 +565,11 @@ class BankMovement(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     banco_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True),
@@ -584,7 +652,7 @@ class DeliveryNote(Base):
     __tablename__ = "tesoreria_notas_entrega"
     __table_args__ = (
         UniqueConstraint(
-            "tenant_id", "numero_nota", name="uq_tesoreria_notas_entrega_tenant_numero"
+            "tenant_id", "empresa_id", "numero_nota", name="uq_tesoreria_notas_emp_numero"
         ),
     )
 
@@ -593,6 +661,11 @@ class DeliveryNote(Base):
     )
     tenant_id: Mapped[UUID] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
     )
     modo: Mapped[str] = mapped_column(String(16), nullable=False)  # compra | venta
     numero_nota: Mapped[str] = mapped_column(String(64), nullable=False)

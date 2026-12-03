@@ -16,6 +16,7 @@ import { AlertsPage } from './modules/alerts/AlertsPage';
 import { ReportsPage } from './modules/reports/ReportsPage';
 import { AuditPage } from './modules/audit/AuditPage';
 import { PaymentsPage } from './modules/payments/PaymentsPage';
+import { CompaniesPage } from './modules/companies/CompaniesPage';
 import { useAuth } from './core/auth';
 import { Icon } from './components/Icon';
 import { ToastHost } from './components/ToastHost';
@@ -100,6 +101,7 @@ export default function App() {
         <Route path="reports" element={<ReportsPage />} />
         <Route path="audit" element={<AuditPage />} />
         <Route path="payments" element={<PaymentsPage />} />
+        <Route path="companies" element={<CompaniesPage />} />
 
         {/* Compatibilidad con rutas anteriores */}
         <Route path="entities" element={<Navigate to="/cases" replace />} />

@@ -71,9 +71,54 @@ const MOCK_COMPANIES = [
     id: 'comp-1',
     nombre: 'BitConsulting Demo, C.A.',
     rif: 'J-40123456-7',
+    direccion_fiscal: 'Caracas, Venezuela',
+    telefono: '+58 212 555-0100',
+    correo: 'admin@bitconsulting.com',
     moneda: 'VES',
     activa: true,
     created_at: '2026-12-01T10:00:00Z',
+  },
+  {
+    id: 'comp-2',
+    nombre: 'Distribuidora Norte, C.A.',
+    rif: 'J-50998877-1',
+    direccion_fiscal: 'Valencia, Carabobo',
+    telefono: '+58 241 555-0200',
+    correo: 'finanzas@norte.com',
+    moneda: 'USD',
+    activa: true,
+    created_at: '2026-12-02T10:00:00Z',
+  },
+];
+
+const MOCK_SUMMARY_COMP2 = {
+  ...MOCK_SUMMARY,
+  moneda: 'USD',
+  cxp_pendiente: '0.00',
+  cxp_facturas_abiertas: 0,
+  cxc_pendiente: '320.00',
+  cxc_facturas_abiertas: 1,
+  inventario_valor: '500.00',
+  inventario_productos: 1,
+  saldo_bancos_caja: '4500.00',
+};
+
+const MOCK_PRODUCTS_COMP2 = [
+  {
+    id: 'prod-2',
+    sku: 'NOR-001',
+    nombre: 'Servidor Rack Empresa 2',
+    descripcion: 'Equipo exclusivo empresa 2',
+    categoria: 'Infraestructura',
+    unidad: 'unidad',
+    stock_actual: '4.000',
+    stock_minimo: '1.000',
+    costo_unitario: '125.00',
+    precio_venta: '210.00',
+    aplica_iva: true,
+    activo: true,
+    created_at: '2026-12-02T10:00:00Z',
+    updated_at: '2026-12-02T10:00:00Z',
   },
 ];
 
@@ -234,22 +279,30 @@ const MOCK_CASE_DEFS = [
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   apiMock.apiGet.mockImplementation((path: string) => {
-    if (path === '/treasury/summary') return Promise.resolve(MOCK_SUMMARY);
-    if (path === '/treasury/accounts') return Promise.resolve(MOCK_ACCOUNTS);
-    if (path === '/treasury/mappings') return Promise.resolve([]);
-    if (path === '/treasury/fiscal-config') return Promise.resolve(MOCK_FISCAL_CONFIG);
-    if (path === '/treasury/products') return Promise.resolve(MOCK_PRODUCTS);
-    if (path.startsWith('/treasury/inventory/movements')) return Promise.resolve([]);
-    if (path === '/treasury/orders') return Promise.resolve([]);
-    if (path === '/treasury/invoices') return Promise.resolve(MOCK_INVOICES);
-    if (path === '/treasury/payments') return Promise.resolve([]);
-    if (path.startsWith('/treasury/journal')) return Promise.resolve([]);
+    const isComp2 = path.includes('empresa_id=comp-2');
     if (path === '/treasury/companies') return Promise.resolve(MOCK_COMPANIES);
-    if (path === '/treasury/banks') return Promise.resolve(MOCK_BANKS);
+    if (path.startsWith('/treasury/summary')) {
+      return Promise.resolve(isComp2 ? MOCK_SUMMARY_COMP2 : MOCK_SUMMARY);
+    }
+    if (path.startsWith('/treasury/accounts')) return Promise.resolve(MOCK_ACCOUNTS);
+    if (path.startsWith('/treasury/mappings')) return Promise.resolve([]);
+    if (path.startsWith('/treasury/fiscal-config')) return Promise.resolve(MOCK_FISCAL_CONFIG);
+    if (path.startsWith('/treasury/products')) {
+      return Promise.resolve(isComp2 ? MOCK_PRODUCTS_COMP2 : MOCK_PRODUCTS);
+    }
+    if (path.startsWith('/treasury/inventory/movements')) return Promise.resolve([]);
+    if (path.startsWith('/treasury/orders')) return Promise.resolve([]);
+    if (path.startsWith('/treasury/invoices')) {
+      return Promise.resolve(isComp2 ? [] : MOCK_INVOICES);
+    }
+    if (path.startsWith('/treasury/payments')) return Promise.resolve([]);
+    if (path.startsWith('/treasury/journal')) return Promise.resolve([]);
+    if (path.startsWith('/treasury/banks')) return Promise.resolve(isComp2 ? [] : MOCK_BANKS);
     if (path.startsWith('/treasury/bank-movements')) return Promise.resolve([]);
-    if (path === '/treasury/budgets') return Promise.resolve(MOCK_BUDGETS);
-    if (path === '/treasury/delivery-notes') return Promise.resolve([]);
+    if (path.startsWith('/treasury/budgets')) return Promise.resolve(isComp2 ? [] : MOCK_BUDGETS);
+    if (path.startsWith('/treasury/delivery-notes')) return Promise.resolve([]);
     if (path === '/cases') return Promise.resolve(MOCK_CASES);
     if (path === '/case-definitions') return Promise.resolve(MOCK_CASE_DEFS);
     return Promise.resolve([]);
@@ -293,7 +346,7 @@ describe('PaymentsPage', () => {
 
     await waitFor(() =>
       expect(apiMock.apiPost).toHaveBeenCalledWith(
-        '/treasury/orders',
+        '/treasury/orders?empresa_id=comp-1',
         expect.objectContaining({
           modo: 'venta',
           caso_id: 'case-prov-1',
@@ -421,5 +474,24 @@ describe('PaymentsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Contabilidad y mapeo/i }));
     expect(await screen.findByText('Bancos Nacionales')).toBeInTheDocument();
+  });
+
+  it('permite cambiar la empresa activa y recarga todos los datos filtrados por empresa_id', async () => {
+    renderPayments();
+    await screen.findByText('Pagos y tesorería');
+
+    const selector = await screen.findByLabelText('Empresa activa');
+    expect(selector).toHaveValue('comp-1');
+
+    fireEvent.change(selector, { target: { value: 'comp-2' } });
+
+    await waitFor(() =>
+      expect(apiMock.apiGet).toHaveBeenCalledWith('/treasury/summary?empresa_id=comp-2'),
+    );
+    expect(apiMock.apiGet).toHaveBeenCalledWith('/treasury/products?empresa_id=comp-2');
+
+    fireEvent.click(screen.getByRole('tab', { name: /Inventario/i }));
+    expect(await screen.findByText('Servidor Rack Empresa 2')).toBeInTheDocument();
+    expect(screen.queryByText('Laptop Corporativa 14"')).not.toBeInTheDocument();
   });
 });

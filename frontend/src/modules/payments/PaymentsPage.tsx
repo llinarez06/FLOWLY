@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiGet, apiPost } from '../../core/api';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
@@ -63,7 +63,25 @@ function extractRif(item: Case): string {
   return '';
 }
 
+const STORAGE_COMPANY_KEY = 'flowly.treasury.companyId';
+
 export function PaymentsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [selectedCompanyId, setSelectedCompanyId] = useState<string>(() => {
+    const fromUrl = searchParams.get('company');
+    if (fromUrl) return fromUrl;
+    if (typeof window !== 'undefined') {
+      try {
+        return window.localStorage.getItem(STORAGE_COMPANY_KEY) ?? '';
+      } catch {
+        return '';
+      }
+    }
+    return '';
+  });
+  const requestSeqRef = useRef(0);
+  const [switchingCompany, setSwitchingCompany] = useState(false);
+
   const [mode, setMode] = useState<TreasuryMode>('compra');
   const [tab, setTab] = useState<MainTab>('ordenes');
 
@@ -140,9 +158,40 @@ export function PaymentsPage() {
   // Pop-up de factura fiscal
   const [viewingInvoice, setViewingInvoice] = useState<FiscalInvoice | null>(null);
 
-  const loadAll = useCallback(async () => {
+  // Sincroniza ?company= cuando el usuario navega desde el módulo Empresas
+  useEffect(() => {
+    const fromUrl = searchParams.get('company');
+    if (fromUrl && fromUrl !== selectedCompanyId) {
+      setSelectedCompanyId(fromUrl);
+    }
+  }, [searchParams, selectedCompanyId]);
+
+  const loadAll = useCallback(async (overrideCompanyId?: string) => {
+    const reqId = ++requestSeqRef.current;
     setError(null);
     try {
+      const comps = await apiGet<TreasuryCompany[]>('/treasury/companies');
+      if (reqId !== requestSeqRef.current) return null;
+
+      const candidate = overrideCompanyId ?? selectedCompanyId;
+      const validCandidate = comps.find((c) => c.id === candidate && c.activa);
+      const fallback = comps.find((c) => c.activa) ?? comps[0];
+      const effectiveId = validCandidate?.id ?? fallback?.id ?? '';
+
+      if (effectiveId && effectiveId !== selectedCompanyId) {
+        setSelectedCompanyId(effectiveId);
+      }
+      if (effectiveId && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(STORAGE_COMPANY_KEY, effectiveId);
+        } catch {
+          // almacenamiento no disponible
+        }
+      }
+
+      const eq = effectiveId ? `?empresa_id=${encodeURIComponent(effectiveId)}` : '';
+      const eqAmp = effectiveId ? `&empresa_id=${encodeURIComponent(effectiveId)}` : '';
+
       const [
         sum,
         accs,
@@ -154,7 +203,6 @@ export function PaymentsPage() {
         invs,
         pays,
         jrn,
-        comps,
         bks,
         bmovs,
         buds,
@@ -162,24 +210,24 @@ export function PaymentsPage() {
         cs,
         defs,
       ] = await Promise.all([
-        apiGet<TreasurySummary>('/treasury/summary'),
-        apiGet<Account[]>('/treasury/accounts'),
-        apiGet<AccountingMapping[]>('/treasury/mappings'),
-        apiGet<FiscalConfig>('/treasury/fiscal-config'),
-        apiGet<Product[]>('/treasury/products'),
-        apiGet<InventoryMovement[]>('/treasury/inventory/movements?limit=120'),
-        apiGet<TreasuryOrder[]>('/treasury/orders'),
-        apiGet<FiscalInvoice[]>('/treasury/invoices'),
-        apiGet<PaymentRecord[]>('/treasury/payments'),
-        apiGet<JournalEntry[]>('/treasury/journal?limit=100'),
-        apiGet<TreasuryCompany[]>('/treasury/companies'),
-        apiGet<BankAccount[]>('/treasury/banks'),
-        apiGet<BankMovement[]>('/treasury/bank-movements?limit=120'),
-        apiGet<SupplierBudget[]>('/treasury/budgets'),
-        apiGet<DeliveryNote[]>('/treasury/delivery-notes'),
+        apiGet<TreasurySummary>(`/treasury/summary${eq}`),
+        apiGet<Account[]>(`/treasury/accounts${eq}`),
+        apiGet<AccountingMapping[]>(`/treasury/mappings${eq}`),
+        apiGet<FiscalConfig>(`/treasury/fiscal-config${eq}`),
+        apiGet<Product[]>(`/treasury/products${eq}`),
+        apiGet<InventoryMovement[]>(`/treasury/inventory/movements?limit=120${eqAmp}`),
+        apiGet<TreasuryOrder[]>(`/treasury/orders${eq}`),
+        apiGet<FiscalInvoice[]>(`/treasury/invoices${eq}`),
+        apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
+        apiGet<JournalEntry[]>(`/treasury/journal?limit=100${eqAmp}`),
+        apiGet<BankAccount[]>(`/treasury/banks${eq}`),
+        apiGet<BankMovement[]>(`/treasury/bank-movements?limit=120${eqAmp}`),
+        apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`),
+        apiGet<DeliveryNote[]>(`/treasury/delivery-notes${eq}`),
         apiGet<Case[]>('/cases').catch(() => [] as Case[]),
         apiGet<CaseDefinition[]>('/case-definitions').catch(() => [] as CaseDefinition[]),
       ]);
+      if (reqId !== requestSeqRef.current) return null;
       setSummary(sum);
       setAccounts(accs);
       setMappings(maps);
@@ -199,16 +247,43 @@ export function PaymentsPage() {
       setCaseDefs(defs);
       return { invs };
     } catch (e) {
+      if (reqId !== requestSeqRef.current) return null;
       setError(e instanceof ApiError ? e.message : 'No se pudo cargar Pagos y tesorería');
       return null;
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current) {
+        setLoading(false);
+        setSwitchingCompany(false);
+      }
     }
-  }, []);
+  }, [selectedCompanyId]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  function handleCompanyChange(nextId: string) {
+    if (!nextId || nextId === selectedCompanyId) return;
+    setSwitchingCompany(true);
+    setSelectedCompanyId(nextId);
+    setSearchParams({ company: nextId }, { replace: true });
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(STORAGE_COMPANY_KEY, nextId);
+      } catch {
+        // almacenamiento no disponible
+      }
+    }
+  }
+
+  const activeCompanies = useMemo(() => companies.filter((c) => c.activa), [companies]);
+  const activeCompany = useMemo(
+    () => companies.find((c) => c.id === selectedCompanyId) ?? activeCompanies[0] ?? null,
+    [companies, selectedCompanyId, activeCompanies],
+  );
+  const companyQuery = selectedCompanyId
+    ? `?empresa_id=${encodeURIComponent(selectedCompanyId)}`
+    : '';
 
   const currency = summary?.moneda ?? fiscalConfig?.moneda_defecto ?? 'VES';
   const ivaRate = toNum(fiscalConfig?.alicuota_iva ?? 16);
@@ -388,7 +463,7 @@ export function PaymentsPage() {
     setSavingOrder(true);
     setOrderError(null);
     try {
-      const created = await apiPost<TreasuryOrder>('/treasury/orders', {
+      const created = await apiPost<TreasuryOrder>(`/treasury/orders${companyQuery}`, {
         modo: ordMode,
         caso_id: ordCasoId || null,
         contraparte_nombre: ordPartyName.trim(),
@@ -582,6 +657,55 @@ export function PaymentsPage() {
           </button>
         </div>
       </div>
+
+      {activeCompanies.length > 0 && (
+        <div className="company-bar card" role="region" aria-label="Selección de empresa activa">
+          <div className="company-bar-left">
+            <span className="company-bar-ico" aria-hidden="true">
+              <Icon name="building-2" size={18} />
+            </span>
+            <div className="company-bar-select">
+              <label htmlFor="treasury-company-select">Empresa activa</label>
+              <select
+                id="treasury-company-select"
+                aria-label="Empresa activa"
+                value={selectedCompanyId}
+                disabled={switchingCompany}
+                onChange={(e) => handleCompanyChange(e.target.value)}
+              >
+                {activeCompanies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.nombre}
+                    {c.rif ? ` · ${c.rif}` : ''} ({c.moneda})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {activeCompany && (
+              <div className="company-bar-meta">
+                <span className="pill ok subtle">
+                  <span className="dot" />
+                  {activeCompany.moneda}
+                </span>
+                {activeCompany.rif && <span className="mono">{activeCompany.rif}</span>}
+                {activeCompany.direccion_fiscal && (
+                  <span className="company-bar-addr">{activeCompany.direccion_fiscal}</span>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="company-bar-actions">
+            {switchingCompany && (
+              <span className="cell-sub">
+                <Icon name="loader" size={14} /> Cambiando…
+              </span>
+            )}
+            <Link to="/companies" className="ghost btn-inline">
+              <Icon name="sliders-horizontal" size={15} /> Configurar empresas
+            </Link>
+          </div>
+        </div>
+      )}
 
       {error && <div className="error">{error}</div>}
       {notice && (
@@ -1122,6 +1246,7 @@ export function PaymentsPage() {
 
           {tab === 'presupuestos' && (
             <BudgetsTab
+              companyId={selectedCompanyId}
               companies={companies}
               budgets={budgets}
               currency={currency}
@@ -1134,6 +1259,7 @@ export function PaymentsPage() {
 
           {tab === 'bancos' && (
             <BanksTab
+              companyId={selectedCompanyId}
               companies={companies}
               accounts={accounts}
               banks={banks}
@@ -1149,6 +1275,7 @@ export function PaymentsPage() {
 
           {tab === 'inventario' && (
             <InventoryTab
+              companyId={selectedCompanyId}
               products={products}
               movements={movements}
               currency={currency}
@@ -1161,6 +1288,7 @@ export function PaymentsPage() {
 
           {tab === 'fiscal' && (
             <FiscalBillingTab
+              companyId={selectedCompanyId}
               config={fiscalConfig}
               invoices={invoices}
               onRefresh={async () => {
@@ -1172,6 +1300,7 @@ export function PaymentsPage() {
 
           {tab === 'entregas' && (
             <DeliveryNotesTab
+              companyId={selectedCompanyId}
               mode={mode}
               notes={deliveryNotes}
               orders={orders}
@@ -1188,6 +1317,7 @@ export function PaymentsPage() {
 
           {tab === 'contabilidad' && (
             <AccountingTab
+              companyId={selectedCompanyId}
               accounts={accounts}
               mappings={mappings}
               entries={journal}

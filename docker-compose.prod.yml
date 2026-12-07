@@ -89,7 +89,11 @@ services:
       APP_ENV: production
       APP_CORS_ORIGINS: http://localhost:8080
       SECRET_KEY: ${SECRET_KEY}
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # API con rol sin privilegios (RLS efectivo); migraciones con el dueño.
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-gdd_app}:${APP_DB_PASSWORD:?Defina APP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      APP_DB_USER: ${APP_DB_USER:-gdd_app}
+      API_DOCS_ENABLED: "false"
       REDIS_URL: redis://redis:6379/0
       RATE_LIMIT_STORAGE_URI: redis://redis:6379/1
     ports:

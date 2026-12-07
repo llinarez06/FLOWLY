@@ -30,6 +30,12 @@ class Settings(BaseSettings):
 
     # --- DB ---
     DATABASE_URL: str
+    # Conexión con el rol dueño del esquema, solo para migraciones y seed. En
+    # ejecución la API usa DATABASE_URL con un rol sin privilegios (sin
+    # SUPERUSER ni BYPASSRLS) para que las políticas RLS sí se apliquen.
+    MIGRATION_DATABASE_URL: str = ""
+    APP_DB_USER: str = ""
+    APP_DB_PASSWORD: str = ""
 
     # --- Redis ---
     REDIS_URL: str = "redis://localhost:6379/0"
@@ -40,13 +46,20 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_MINUTES: int = 15
     REFRESH_TOKEN_DAYS: int = 7
     PASSWORD_MIN_LENGTH: int = 10
+    PASSWORD_MAX_LENGTH: int = 128
     LOGIN_MAX_ATTEMPTS: int = 5
     LOGIN_LOCKOUT_MINUTES: int = 15
+    # Tenant cuyos super_admin administran la plataforma (alta de otros tenants).
+    # Vacío = SEED_TENANT_SLUG.
+    PLATFORM_TENANT_SLUG: str = ""
+    # Documentación interactiva (/docs, /redoc). Siempre apagada en producción.
+    API_DOCS_ENABLED: bool = True
 
     # --- Rate limiting (Redis + slowapi; memory storage en dev) ---
     RATE_LIMIT_STORAGE_URI: str = "memory://"
-    LOGIN_RATE_LIMIT: str = "60/minute"
-    REFRESH_RATE_LIMIT: str = "120/minute"
+    LOGIN_RATE_LIMIT: str = "10/minute"
+    REFRESH_RATE_LIMIT: str = "60/minute"
+    PASSWORD_CHANGE_RATE_LIMIT: str = "10/minute"
 
     # --- Storage documental ---
     # localfs (dev/on-premise con disco cifrado) | s3 (AWS S3, MinIO, Ceph)
@@ -99,9 +112,25 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be a real value in production")
         return v
 
+    @field_validator("JWT_ALGORITHM")
+    @classmethod
+    def _safe_jwt_algorithm(cls, v: str) -> str:
+        # Solo HMAC con SHA-2: impide «none» o confusiones de algoritmo.
+        if v not in {"HS256", "HS384", "HS512"}:
+            raise ValueError("JWT_ALGORITHM debe ser HS256, HS384 o HS512")
+        return v
+
     @property
     def cors_origins(self) -> list[str]:
         return [o.strip() for o in self.APP_CORS_ORIGINS.split(",") if o.strip()]
+
+    @property
+    def platform_tenant_slug(self) -> str:
+        return (self.PLATFORM_TENANT_SLUG or self.SEED_TENANT_SLUG).strip()
+
+    @property
+    def docs_enabled(self) -> bool:
+        return self.API_DOCS_ENABLED and self.APP_ENV != "production"
 
 
 @lru_cache

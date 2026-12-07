@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, UniqueConstraint, func, text
@@ -33,6 +33,12 @@ class User(Base):
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Se incrementa para invalidar TODOS los tokens emitidos (cambio/reset de
+    # clave, desactivación o reuso detectado de un refresh token).
+    token_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -47,3 +53,11 @@ class User(Base):
     @property
     def role_ids(self) -> list[UUID]:
         return [r.id for r in self.roles]
+
+    @property
+    def is_locked(self) -> bool:
+        return self.locked_until is not None and self.locked_until > datetime.now(UTC)
+
+    @property
+    def is_super_admin(self) -> bool:
+        return any(r.is_system and r.name == "super_admin" for r in self.roles)

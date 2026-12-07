@@ -90,7 +90,13 @@ services:
         condition: service_healthy
     env_file: .env
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # La API se conecta con un rol SIN superusuario ni BYPASSRLS para que las
+      # políticas RLS de PostgreSQL aíslen de verdad a cada tenant. El rol lo
+      # crea la migración 0012 con APP_DB_USER / APP_DB_PASSWORD.
+      DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-gdd_app}:${APP_DB_PASSWORD:?Defina APP_DB_PASSWORD en .env}@postgres:5432/${POSTGRES_DB}
+      # Solo migraciones y seed usan el rol dueño del esquema.
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      APP_DB_USER: ${APP_DB_USER:-gdd_app}
       REDIS_URL: redis://redis:6379/0
       RATE_LIMIT_STORAGE_URI: redis://redis:6379/1
     ports:
@@ -100,8 +106,8 @@ services:
       - storage_data:/var/gdd/storage
     command: >
       sh -c "alembic upgrade head &&
-             python -m app.seed &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+             DATABASE_URL=\"$$MIGRATION_DATABASE_URL\" python -m app.seed &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --no-server-header"
 
   frontend:
     image: gdd-frontend:dev

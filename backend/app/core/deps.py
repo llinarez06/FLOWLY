@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import SessionLocal, set_current_tenant
 from app.core.redis import is_revoked
 from app.core.security import decode_token
@@ -68,15 +69,29 @@ def get_current_user(
     if is_revoked(payload["jti"]):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token revocado")
 
-    user_id = UUID(payload["sub"])
-    tenant_id = UUID(payload["tid"])
+    try:
+        user_id = UUID(payload["sub"])
+        tenant_id = UUID(payload["tid"])
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido"
+        ) from exc
 
     # Bind tenant BEFORE any query so RLS applies
     set_current_tenant(db, tenant_id)
 
     user: User | None = get_with_roles(db, user_id)
-    if user is None or not user.active:
+    if user is None or not user.active or user.tenant_id != tenant_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario inactivo")
+
+    # Tokens emitidos antes de un cambio/reset de clave o desactivación
+    # quedan invalidados al subir token_version.
+    if payload.get("ver") != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sesión expirada. Inicie sesión nuevamente.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # OWASP A07: forzar el cambio de contraseña antes de operar.
     if user.must_change_password and request.url.path not in _PASSWORD_CHANGE_WHITELIST:
@@ -96,11 +111,31 @@ def get_current_user(
 
 
 def require_super_admin(current: CurrentUser = Depends(get_current_user)) -> CurrentUser:
-    """Dependency for platform-level operations (tenant provisioning)."""
+    """Dependency for tenant-level full administration."""
     if not current.is_super_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Requiere rol super_admin",
+        )
+    return current
+
+
+def require_platform_admin(
+    current: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CurrentUser:
+    """Platform-level operations (tenant provisioning).
+
+    Being super_admin of *a* tenant is not enough: only the super_admins of the
+    platform tenant (PLATFORM_TENANT_SLUG) can list, create or edit tenants.
+    """
+    from app.modules.tenants.service import get_tenant
+
+    tenant = get_tenant(db, current.tenant_id)
+    if not current.is_super_admin or tenant is None or tenant.slug != settings.platform_tenant_slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requiere administrador de la plataforma",
         )
     return current
 

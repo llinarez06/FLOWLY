@@ -14,23 +14,31 @@ class UserRead(BaseModel):
     active: bool
     must_change_password: bool
     role_ids: list[UUID]
+    is_super_admin: bool = False
+    is_locked: bool = False
+    failed_login_attempts: int = 0
+    locked_until: datetime | None = None
     last_login_at: datetime | None
+    password_changed_at: datetime | None = None
     created_at: datetime
 
 
 class UserCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=256)
-    password: str = Field(min_length=1)
+    password: str = Field(min_length=10, max_length=256)
     role_ids: list[UUID] = Field(default_factory=list)
 
 
 class UserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     full_name: str | None = Field(default=None, min_length=2, max_length=256)
     active: bool | None = None
     role_ids: list[UUID] | None = None
-    password: str | None = Field(default=None, min_length=1)
+    password: str | None = Field(default=None, min_length=10, max_length=256)
 
 
 class PasswordReset(BaseModel):
-    new_password: str = Field(min_length=1)
+    model_config = ConfigDict(extra="forbid")
+    new_password: str = Field(min_length=10, max_length=256)

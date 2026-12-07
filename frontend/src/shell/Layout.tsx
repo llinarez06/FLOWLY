@@ -1,6 +1,6 @@
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
-import { useAuth } from '../core/auth';
+import { can, useAuth } from '../core/auth';
 import { Icon, type IconName } from '../components/Icon';
 import { FlowlyMark, FlowlyWordmark } from '../components/FlowlyLogo';
 import { HelpChatbot } from '../components/HelpChatbot';
@@ -10,6 +10,7 @@ type NavItem = {
   icon: IconName;
   label: string;
   ready: boolean;
+  module?: string;
 };
 
 type NavSection = {
@@ -22,30 +23,31 @@ const NAV_SECTIONS: NavSection[] = [
     label: 'Operación',
     items: [
       { to: '/', icon: 'layout-dashboard', label: 'Panel de control', ready: true },
-      { to: '/tasks', icon: 'inbox', label: 'Tareas y bandeja', ready: true },
-      { to: '/cases', icon: 'folder', label: 'Casos y expedientes', ready: true },
-      { to: '/documents', icon: 'file-text', label: 'Documentos', ready: true },
-      { to: '/alerts', icon: 'bell', label: 'Alertas', ready: true },
-      { to: '/hr', icon: 'user', label: 'Recursos humanos', ready: true },
+      { to: '/tasks', icon: 'inbox', label: 'Tareas y bandeja', ready: true, module: 'tareas' },
+      { to: '/cases', icon: 'folder', label: 'Casos y expedientes', ready: true, module: 'entidades' },
+      { to: '/documents', icon: 'file-text', label: 'Documentos', ready: true, module: 'documentos' },
+      { to: '/alerts', icon: 'bell', label: 'Alertas', ready: true, module: 'alertas' },
+      { to: '/hr', icon: 'user', label: 'Recursos humanos', ready: true, module: 'entidades' },
     ],
   },
   {
     label: 'Análisis y control',
     items: [
-      { to: '/reports', icon: 'bar-chart-3', label: 'Reportes y dashboards', ready: true },
-      { to: '/audit', icon: 'fingerprint', label: 'Auditoría', ready: true },
-      { to: '/products', icon: 'target', label: 'Productos y completitud', ready: false },
-      { to: '/payments', icon: 'banknote', label: 'Pagos y tesorería', ready: true },
+      { to: '/reports', icon: 'bar-chart-3', label: 'Reportes y dashboards', ready: true, module: 'reportes' },
+      { to: '/audit', icon: 'fingerprint', label: 'Auditoría', ready: true, module: 'auditoria' },
+      { to: '/products', icon: 'target', label: 'Productos y completitud', ready: false, module: 'productos' },
+      { to: '/payments', icon: 'banknote', label: 'Pagos y tesorería', ready: true, module: 'pagos' },
     ],
   },
   {
     label: 'Configuración',
     items: [
-      { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true },
-      { to: '/workflows', icon: 'workflow', label: 'Workflows', ready: true },
-      { to: '/taxonomy', icon: 'sliders-horizontal', label: 'Definiciones de caso', ready: true },
-      { to: '/dictionaries', icon: 'database', label: 'Diccionarios documentales', ready: true },
-      { to: '/rbac/roles', icon: 'shield-check', label: 'Roles y permisos', ready: true },
+      { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true, module: 'pagos' },
+      { to: '/users', icon: 'users', label: 'Usuarios', ready: true, module: 'usuarios' },
+      { to: '/rbac/roles', icon: 'shield-check', label: 'Roles y permisos', ready: true, module: 'rbac' },
+      { to: '/workflows', icon: 'workflow', label: 'Workflows', ready: true, module: 'workflows' },
+      { to: '/taxonomy', icon: 'sliders-horizontal', label: 'Definiciones de caso', ready: true, module: 'taxonomia' },
+      { to: '/dictionaries', icon: 'database', label: 'Diccionarios documentales', ready: true, module: 'diccionarios' },
     ],
   },
 ];
@@ -178,6 +180,15 @@ export function Layout() {
     return match?.label ?? 'Panel de control';
   }, [location.pathname]);
 
+  const visibleSections = useMemo(() => {
+    const enforce = Boolean(me && !me.is_super_admin && me.permissions);
+    if (!enforce) return NAV_SECTIONS;
+    return NAV_SECTIONS.map((section) => ({
+      ...section,
+      items: section.items.filter((item) => !item.module || can(me, item.module, 'leer')),
+    })).filter((section) => section.items.length > 0);
+  }, [me]);
+
   return (
     <div
       className={`layout${pinned ? '' : ' rail'}${peek ? ' peek' : ''}${collapsed ? ' collapsed' : ''}${mobileOpen ? ' nav-open' : ''}`}
@@ -208,7 +219,7 @@ export function Layout() {
         </div>
 
         <nav>
-          {NAV_SECTIONS.map((section) => (
+          {visibleSections.map((section) => (
             <div className="nav-section" key={section.label}>
               <div className="section-label">{section.label}</div>
               {section.items.map((item) =>

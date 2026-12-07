@@ -6227,3 +6227,80 @@ tr.row-click:hover .cell-link .cell-main,
     height: min(520px, calc(100vh - 5.5rem));
   }
 }
+
+
+/* --------------------------------------------------------------------------
+   Módulo Usuarios y Roles mejorado (política de clave + selector de roles)
+   -------------------------------------------------------------------------- */
+.pwd-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.65rem;
+  margin-top: 0.45rem;
+}
+
+.pwd-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: var(--fs-micro);
+  color: var(--ink-500);
+}
+
+.pwd-rule.ok {
+  color: var(--green);
+  font-weight: var(--w-medium);
+}
+
+.role-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.55rem;
+}
+
+.role-pick-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: border-color var(--dur) ease, background var(--dur) ease;
+}
+
+.role-pick-card.checked {
+  border-color: rgba(13, 148, 136, 0.45);
+  background: rgba(240, 253, 250, 0.9);
+}
+
+.role-pick-card.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.perm-preview {
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid var(--line);
+}
+
+.perm-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  margin-top: 1rem;
+}
+
+.perm-section-title {
+  margin: 0 0 0.35rem;
+  font-size: 11.5px;
+  font-weight: var(--w-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-500);
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--line);
+}

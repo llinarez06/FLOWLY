@@ -25,14 +25,22 @@ type LoginResponse = {
   must_change_password: boolean;
 };
 
-type Me = {
+export type Me = {
   id: string;
   tenant_id: string;
   email: string;
   full_name: string;
   role_ids: string[];
   is_super_admin: boolean;
+  permissions?: Record<string, string[]>;
 };
+
+export function can(me: Me | null, module: string, action = 'leer'): boolean {
+  if (!me) return false;
+  if (me.is_super_admin) return true;
+  if (!me.permissions) return false;
+  return Boolean(me.permissions[module]?.includes(action));
+}
 
 interface AuthState {
   accessToken: string | null;
@@ -65,7 +73,7 @@ export const useAuth = create<AuthState>()(
         });
         if (!resp.ok) {
           const body = await resp.json().catch(() => ({}));
-          throw new Error(body.detail || 'Credenciales invalidas');
+          throw new Error(body.detail || 'Credenciales inválidas');
         }
         const t: LoginResponse = await resp.json();
         set({
@@ -78,10 +86,13 @@ export const useAuth = create<AuthState>()(
 
       async logout() {
         const rt = get().refreshToken;
+        const at = get().accessToken;
         if (rt) {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (at) headers.Authorization = `Bearer ${at}`;
           await fetch(`${BASE_URL}/auth/logout`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ refresh_token: rt }),
           }).catch(() => undefined);
         }
@@ -99,11 +110,15 @@ export const useAuth = create<AuthState>()(
             body: JSON.stringify({ refresh_token: rt }),
           });
           if (!resp.ok) {
-            set({ accessToken: null, refreshToken: null, me: null });
+            set({ accessToken: null, refreshToken: null, me: null, mustChangePassword: false });
             return false;
           }
           const t: LoginResponse = await resp.json();
-          set({ accessToken: t.access_token, refreshToken: t.refresh_token });
+          set({
+            accessToken: t.access_token,
+            refreshToken: t.refresh_token,
+            mustChangePassword: t.must_change_password,
+          });
           return true;
         })();
         refreshInFlight = run;
@@ -153,7 +168,17 @@ export const useAuth = create<AuthState>()(
             typeof detail === 'string' ? detail : 'No se pudo cambiar la contraseña',
           );
         }
-        set({ mustChangePassword: false });
+        // El backend invalida las sesiones previas y devuelve un par de tokens nuevo.
+        const t = (await resp.json().catch(() => null)) as LoginResponse | null;
+        if (t?.access_token && t?.refresh_token) {
+          set({
+            accessToken: t.access_token,
+            refreshToken: t.refresh_token,
+            mustChangePassword: false,
+          });
+        } else {
+          set({ mustChangePassword: false });
+        }
       },
     }),
     {

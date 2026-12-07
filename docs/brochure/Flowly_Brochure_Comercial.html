@@ -1,0 +1,615 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<title>Flowly · Brochure comercial</title>
+<link rel="stylesheet" href="fonts.css" />
+<style>
+  @page { size: A4; margin: 0; }
+  :root {
+    --font-ui: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    --font-num: 'JetBrains Mono', Consolas, monospace;
+    --ink-900: #1e3a5f; --ink-800: #1e293b; --ink-700: #334155; --ink-500: #64748b; --ink-400: #94a3b8;
+    --canvas: #eef3f4; --line: #e2e8f0;
+    --accent: #0d9488; --accent-hover: #0f766e; --accent-2: #2a78d6;
+    --accent-grad: linear-gradient(135deg, #0d9488 0%, #0e8f9a 45%, #2a78d6 100%);
+    --green: #15803d; --amber: #c2610c; --red: #dc2626;
+    --chip-total-bg: #e6f4f1; --chip-ok-bg: #e6f6ec; --chip-alert-bg: #fef3e2;
+    --chip-progress-bg: #e0f2fe; --chip-progress-fg: #0369a1; --chip-neutral-bg: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-ui); color: var(--ink-700); font-size: 10.5pt; line-height: 1.5;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #cfd8dc;
+    letter-spacing: -0.005em;
+  }
+  .page {
+    width: 210mm; height: 297mm; position: relative; overflow: hidden;
+    background: var(--canvas); page-break-after: always; break-after: page;
+    padding: 18mm 17mm 16mm;
+  }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+  @media screen { .page { margin: 10mm auto; box-shadow: 0 10px 40px rgba(0,0,0,.18); } }
+
+  /* Orbes ambientales (mismo fondo del login de Flowly) */
+  .orb { position: absolute; border-radius: 50%; pointer-events: none; z-index: 0; }
+  .orb.teal { background: radial-gradient(circle at 30% 30%, rgba(94,234,212,.55), rgba(13,148,136,.16) 60%, transparent 72%); }
+  .orb.blue { background: radial-gradient(circle at 60% 40%, rgba(147,197,253,.6), rgba(42,120,214,.14) 60%, transparent 72%); }
+  .content { position: relative; z-index: 1; height: 100%; display: flex; flex-direction: column; }
+
+  svg.ico { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+
+  /* Vidrio */
+  .glass {
+    background: rgba(255,255,255,.72); border: 1px solid rgba(255,255,255,.9); border-radius: 18px;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.85), 0 2px 6px rgba(15,23,42,.05), 0 20px 44px -16px rgba(15,23,42,.18);
+  }
+
+  /* Encabezado de página interior */
+  .topline { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9mm; }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand .name { font-weight: 700; font-size: 15pt; color: var(--ink-900); letter-spacing: -0.03em; }
+  .brand .name span { color: var(--accent); }
+  .pagetag { font-size: 8pt; font-weight: 600; color: var(--ink-500); letter-spacing: .12em; text-transform: uppercase; }
+  .kicker { display: inline-flex; align-items: center; gap: 6px; font-size: 8.5pt; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); }
+  h1, h2, h3 { color: var(--ink-900); margin: 0; letter-spacing: -0.025em; }
+  h2 { font-size: 23pt; line-height: 1.15; font-weight: 700; margin: 2.5mm 0 3mm; }
+  h2 em { font-style: normal; color: var(--accent); }
+  .lead { font-size: 11.5pt; color: var(--ink-500); max-width: 150mm; margin: 0 0 7mm; }
+  .footer {
+    margin-top: auto; display: flex; justify-content: space-between; align-items: center;
+    font-size: 7.5pt; color: var(--ink-400); padding-top: 4mm; border-top: 1px solid rgba(15,23,42,.07);
+  }
+  .footer b { color: var(--ink-500); font-weight: 600; }
+
+  .chip { display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; font-size: 17px; flex-shrink: 0; }
+  .chip.teal { background: var(--chip-total-bg); color: var(--accent); }
+  .chip.green { background: var(--chip-ok-bg); color: var(--green); }
+  .chip.amber { background: var(--chip-alert-bg); color: var(--amber); }
+  .chip.blue { background: var(--chip-progress-bg); color: var(--chip-progress-fg); }
+  .chip.grad { background: var(--accent-grad); color: #fff; }
+
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 7.5pt; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .pill.ok { background: var(--chip-ok-bg); color: var(--green); }
+  .pill.alert { background: var(--chip-alert-bg); color: var(--amber); }
+  .pill.teal { background: var(--chip-total-bg); color: var(--accent); }
+  .pill.blue { background: var(--chip-progress-bg); color: var(--chip-progress-fg); }
+  .pill .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .mono { font-family: var(--font-num); }
+
+  /* ---------- PORTADA ---------- */
+  .cover { background: linear-gradient(160deg, #f4fbfa 0%, #eef3f4 45%, #e8f0fb 100%); padding: 20mm 18mm 16mm; }
+  .cover .brand .name { font-size: 20pt; }
+  .cover h1 { font-size: 40pt; line-height: 1.05; font-weight: 800; letter-spacing: -0.04em; margin: 14mm 0 5mm; max-width: 165mm; }
+  .cover h1 em { font-style: normal; color: var(--accent); }
+  .cover .sub { font-size: 13pt; color: var(--ink-500); max-width: 150mm; margin: 0 0 8mm; line-height: 1.5; }
+  .cta-row { display: flex; gap: 10px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border-radius: 12px; font-weight: 600; font-size: 10.5pt; }
+  .btn.primary { background: var(--accent-grad); color: #fff; box-shadow: 0 12px 26px -10px rgba(13,148,136,.55); }
+  .btn.ghost { background: rgba(255,255,255,.75); color: var(--ink-900); border: 1px solid rgba(15,23,42,.08); }
+
+  /* Mock de la app */
+  .mock { margin-top: 11mm; padding: 5mm; border-radius: 22px; }
+  .mock-bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4mm; }
+  .mock-bar .crumbs { font-size: 8.5pt; color: var(--ink-500); display: flex; gap: 6px; align-items: center; }
+  .mock-bar .crumbs b { color: var(--ink-900); }
+  .mock-company { display: flex; align-items: center; gap: 8px; font-size: 8.5pt; padding: 5px 10px; border-radius: 10px; background: rgba(240,253,250,.9); border: 1px solid rgba(13,148,136,.22); color: var(--ink-900); font-weight: 600; }
+  .mock-company svg { color: var(--accent); }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.2mm; }
+  .kpi { padding: 3.6mm; border-radius: 14px; background: rgba(255,255,255,.88); border: 1px solid rgba(255,255,255,.95); box-shadow: 0 8px 20px -12px rgba(15,23,42,.18); position: relative; overflow: hidden; }
+  .kpi::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--kc, var(--accent)); }
+  .kpi .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2.5mm; }
+  .kpi .chip { width: 26px; height: 26px; font-size: 13px; border-radius: 9px; }
+  .kpi .fig { font-family: var(--font-num); font-weight: 600; font-size: 12.5pt; color: var(--ink-800); letter-spacing: -0.02em; }
+  .kpi .lbl { font-size: 7.8pt; color: var(--ink-500); margin-top: 1px; }
+  .mock-rows { margin-top: 3.5mm; display: grid; grid-template-columns: 1.35fr 1fr; gap: 3.2mm; }
+  .panel { background: rgba(255,255,255,.88); border-radius: 14px; padding: 3.5mm 4mm; border: 1px solid rgba(255,255,255,.95); }
+  .panel h4 { margin: 0 0 2.5mm; font-size: 8.5pt; color: var(--ink-900); font-weight: 700; }
+  .row { display: flex; justify-content: space-between; align-items: center; font-size: 7.8pt; padding: 1.6mm 0; border-top: 1px solid rgba(15,23,42,.06); }
+  .row:first-of-type { border-top: 0; }
+  .row .code { font-family: var(--font-num); color: var(--ink-900); font-weight: 600; }
+  .bars { display: flex; align-items: flex-end; gap: 2.2mm; height: 22mm; padding-top: 2mm; }
+  .bars div { flex: 1; border-radius: 5px 5px 2px 2px; background: var(--accent-grad); opacity: .9; }
+  .bars div:nth-child(even) { background: linear-gradient(180deg,#93c5fd,#2a78d6); opacity: .75; }
+  .cover-badges { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8mm; }
+  .cover-badges span { display: inline-flex; align-items: center; gap: 6px; font-size: 8.5pt; font-weight: 600; color: var(--ink-700); background: rgba(255,255,255,.7); border: 1px solid rgba(255,255,255,.95); padding: 6px 11px; border-radius: 999px; }
+  .cover-badges svg { color: var(--accent); font-size: 12px; }
+
+  /* ---------- PROBLEMA / SOLUCIÓN ---------- */
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 5mm; margin-bottom: 7mm; }
+  .vs-card { padding: 6mm; }
+  .vs-card h3 { font-size: 12.5pt; margin-bottom: 3.5mm; display: flex; align-items: center; gap: 8px; }
+  .vs-card ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2.6mm; }
+  .vs-card li { display: flex; gap: 8px; align-items: flex-start; font-size: 9.6pt; }
+  .vs-card li svg { margin-top: 3px; font-size: 13px; }
+  .vs-card.before { background: rgba(255,255,255,.55); }
+  .vs-card.before li svg { color: var(--red); }
+  .vs-card.after { background: linear-gradient(160deg, rgba(255,255,255,.9), rgba(230,244,241,.85)); border-color: rgba(13,148,136,.25); }
+  .vs-card.after li svg { color: var(--accent); }
+  .statband { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4mm; }
+  .stat { padding: 5mm 4mm; text-align: left; }
+  .stat .n { font-family: var(--font-num); font-size: 22pt; font-weight: 700; color: var(--ink-900); letter-spacing: -0.03em; line-height: 1; }
+  .stat .n small { font-size: 11pt; color: var(--accent); }
+  .stat .t { font-size: 8.6pt; color: var(--ink-500); margin-top: 2mm; line-height: 1.4; }
+  .quote { margin-top: 7mm; padding: 6mm 7mm; border-radius: 18px; background: var(--accent-grad); color: #fff; display: flex; gap: 5mm; align-items: center; }
+  .quote p { margin: 0; font-size: 12.5pt; font-weight: 600; line-height: 1.4; letter-spacing: -0.01em; }
+  .quote .chip { background: rgba(255,255,255,.2); color: #fff; width: 42px; height: 42px; font-size: 20px; }
+
+  /* ---------- MÓDULOS ---------- */
+  .grid-mod { display: grid; grid-template-columns: 1fr 1fr; gap: 4.2mm; }
+  .mod { padding: 5mm; display: flex; flex-direction: column; gap: 2mm; }
+  .mod .head { display: flex; align-items: center; gap: 10px; }
+  .mod h3 { font-size: 11.5pt; }
+  .mod p { margin: 0; font-size: 9pt; color: var(--ink-500); }
+  .mod ul { margin: 1mm 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1.3mm; }
+  .mod li { display: flex; gap: 6px; font-size: 8.7pt; align-items: flex-start; }
+  .mod li svg { color: var(--accent); font-size: 11px; margin-top: 3px; }
+  .mod.wide { grid-column: span 2; flex-direction: row; gap: 6mm; align-items: center; background: linear-gradient(135deg, rgba(255,255,255,.92), rgba(224,242,254,.8)); }
+
+  /* ---------- TESORERÍA (flujo) ---------- */
+  .flow { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0; margin: 2mm 0 7mm; position: relative; }
+  .flow::before { content: ''; position: absolute; left: 8%; right: 8%; top: 21px; height: 2px; background: linear-gradient(90deg, #0d9488, #2a78d6); opacity: .35; }
+  .step { text-align: center; position: relative; padding: 0 1.5mm; }
+  .step .chip { width: 42px; height: 42px; font-size: 19px; border-radius: 14px; margin: 0 auto 2.5mm; box-shadow: 0 8px 18px -8px rgba(13,148,136,.5); position: relative; }
+  .step .num { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border-radius: 50%; background: #fff; color: var(--accent); font-size: 7pt; font-weight: 800; display: grid; place-items: center; box-shadow: 0 2px 5px rgba(15,23,42,.15); font-family: var(--font-num); }
+  .step b { display: block; font-size: 8.8pt; color: var(--ink-900); line-height: 1.25; }
+  .step span { display: block; font-size: 7.6pt; color: var(--ink-500); margin-top: 1mm; line-height: 1.35; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5mm; margin-bottom: 5mm; }
+  .mode { padding: 5mm; }
+  .mode h3 { font-size: 11.5pt; display: flex; align-items: center; gap: 8px; margin-bottom: 2.5mm; }
+  .mode ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1.6mm; }
+  .mode li { display: flex; gap: 6px; font-size: 8.9pt; align-items: flex-start; }
+  .mode li svg { color: var(--accent); font-size: 11px; margin-top: 3px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 2.2mm; }
+  .tag { display: inline-flex; align-items: center; gap: 6px; padding: 2.4mm 3.4mm; border-radius: 12px; font-size: 8.7pt; font-weight: 600; color: var(--ink-900); background: rgba(255,255,255,.8); border: 1px solid rgba(255,255,255,.95); box-shadow: 0 6px 16px -12px rgba(15,23,42,.3); }
+  .tag svg { color: var(--accent); font-size: 13px; }
+  .multi { margin-top: 5mm; padding: 5mm 6mm; display: flex; gap: 6mm; align-items: center; }
+  .multi .cos { display: flex; flex-direction: column; gap: 2mm; min-width: 62mm; }
+  .co { display: flex; align-items: center; gap: 8px; padding: 2.2mm 3mm; border-radius: 10px; background: rgba(255,255,255,.9); font-size: 8.5pt; font-weight: 600; color: var(--ink-900); border: 1px solid rgba(15,23,42,.06); }
+  .co.on { border-color: rgba(13,148,136,.4); background: rgba(240,253,250,.95); }
+  .co svg { color: var(--accent); }
+  .co .cur { margin-left: auto; font-family: var(--font-num); font-size: 7.5pt; color: var(--ink-500); }
+
+  /* ---------- SEGURIDAD ---------- */
+  .sec-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; margin-bottom: 6mm; }
+  .sec { padding: 4.6mm; }
+  .sec h3 { font-size: 10.3pt; margin: 2.5mm 0 1.2mm; }
+  .sec p { margin: 0; font-size: 8.5pt; color: var(--ink-500); line-height: 1.45; }
+  .ai { padding: 6mm; display: grid; grid-template-columns: 1fr 78mm; gap: 6mm; align-items: center; }
+  .ai h3 { font-size: 14pt; margin: 2mm 0; }
+  .ai p { margin: 0 0 2mm; font-size: 9.3pt; color: var(--ink-500); }
+  .chat { background: rgba(255,255,255,.92); border-radius: 16px; border: 1px solid rgba(15,23,42,.06); overflow: hidden; box-shadow: 0 16px 34px -18px rgba(15,23,42,.35); }
+  .chat-head { display: flex; align-items: center; gap: 8px; padding: 2.6mm 3mm; background: linear-gradient(135deg, rgba(13,148,136,.1), rgba(56,189,248,.07)); border-bottom: 1px solid var(--line); font-size: 8.5pt; font-weight: 700; color: var(--ink-900); }
+  .chat-head .chip { width: 22px; height: 22px; font-size: 11px; border-radius: 7px; }
+  .chat-body { padding: 3mm; display: flex; flex-direction: column; gap: 2mm; }
+  .bub { font-size: 7.8pt; padding: 2mm 2.8mm; border-radius: 11px; max-width: 90%; line-height: 1.4; }
+  .bub.u { align-self: flex-end; background: var(--accent-grad); color: #fff; border-bottom-right-radius: 3px; }
+  .bub.a { align-self: flex-start; background: #f8fafc; border: 1px solid var(--line); color: var(--ink-700); border-bottom-left-radius: 3px; }
+  .bub.a ol { margin: 1mm 0 0; padding-left: 4mm; }
+
+  /* ---------- CIERRE ---------- */
+  .ind { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.5mm; margin-bottom: 5mm; }
+  .ind .glass { padding: 3.8mm; }
+  .ind h3 { font-size: 9.8pt; margin: 2mm 0 1mm; }
+  .ind p { margin: 0; font-size: 8pt; color: var(--ink-500); line-height: 1.4; }
+  .impl { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.5mm; margin-bottom: 5mm; }
+  .impl .glass { padding: 3.8mm; position: relative; }
+  .impl .n { font-family: var(--font-num); font-size: 16pt; font-weight: 700; color: var(--accent); line-height: 1; }
+  .impl h3 { font-size: 9.8pt; margin: 2mm 0 1mm; }
+  .impl p { margin: 0; font-size: 8pt; color: var(--ink-500); line-height: 1.4; }
+  .final { border-radius: 24px; padding: 7mm 8mm; background: var(--accent-grad); color: #fff; position: relative; overflow: hidden; }
+  .final::after { content: ''; position: absolute; right: -30mm; top: -30mm; width: 90mm; height: 90mm; border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.25), transparent 70%); }
+  .final h2 { color: #fff; font-size: 19pt; margin: 0 0 2mm; }
+  .final p { margin: 0 0 4mm; font-size: 10pt; opacity: .92; max-width: 140mm; }
+  .final .btn.white { background: #fff; color: var(--accent-hover); }
+  .final .btn.outline { border: 1.5px solid rgba(255,255,255,.7); color: #fff; }
+  .contact { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; margin-top: 5mm; position: relative; z-index: 1; }
+  .contact div { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.3); border-radius: 14px; padding: 3.2mm 4mm; font-size: 8.5pt; }
+  .contact b { display: block; font-size: 7.3pt; letter-spacing: .1em; text-transform: uppercase; opacity: .8; margin-bottom: 1mm; font-weight: 700; }
+</style>
+</head>
+<body>
+
+<!-- Sprite de íconos Lucide (mismos trazos que la aplicación) -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="fl-bg" x1="3" y1="2" x2="38" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d9488"/><stop offset="48%" stop-color="#0e8f9a"/><stop offset="100%" stop-color="#2a78d6"/>
+    </linearGradient>
+    <radialGradient id="fl-sheen" cx="10" cy="6" r="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fff" stop-opacity=".28"/><stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <symbol id="logo" viewBox="0 0 40 40">
+    <rect width="40" height="40" rx="11" fill="url(#fl-bg)"/>
+    <rect width="40" height="40" rx="11" fill="url(#fl-sheen)"/>
+    <rect x=".75" y=".75" width="38.5" height="38.5" rx="10.25" fill="none" stroke="#fff" stroke-opacity=".24" stroke-width="1.5"/>
+    <path d="M12.6 30.5A2.6 2.6 0 0 1 10 27.9V16.5C10 12.63 13.13 9.5 17 9.5H27.9A2.6 2.6 0 0 1 27.9 14.7H17.4C16.18 14.7 15.2 15.68 15.2 16.9V27.9A2.6 2.6 0 0 1 12.6 30.5Z" fill="#fff"/>
+    <rect x="17.6" y="18.2" width="6.8" height="5" rx="2.5" fill="#d8faf5"/>
+    <circle cx="28.3" cy="20.7" r="2.3" fill="#99f6e4"/>
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/></symbol>
+  <symbol id="i-workflow" viewBox="0 0 24 24"><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></symbol>
+  <symbol id="i-banknote" viewBox="0 0 24 24"><rect width="20" height="12" x="2" y="6" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01"/><path d="M18 12h.01"/></symbol>
+  <symbol id="i-building" viewBox="0 0 24 24"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"/><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M10 6h4"/><path d="M10 10h4"/><path d="M10 14h4"/><path d="M10 18h4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-finger" viewBox="0 0 24 24"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-dash" viewBox="0 0 24 24"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+</svg>
+
+<!-- =============================== PÁGINA 1 · PORTADA =============================== -->
+<section class="page cover">
+  <div class="orb teal" style="width:150mm;height:150mm;left:-45mm;top:-40mm"></div>
+  <div class="orb blue" style="width:140mm;height:140mm;right:-50mm;bottom:20mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand">
+        <svg width="46" height="46"><use href="#logo"/></svg>
+        <div>
+          <div class="name">Flow<span>ly</span></div>
+          <div style="font-size:8.5pt;color:var(--ink-500);margin-top:-2px">Gestión documental y tesorería</div>
+        </div>
+      </div>
+      <span class="pagetag">Brochure comercial</span>
+    </div>
+
+    <h1>Su operación documental y financiera, <em>en un solo flujo.</em></h1>
+    <p class="sub">Expedientes inteligentes, aprobaciones, pagos, inventario, facturación fiscal y contabilidad multiempresa, en una plataforma segura que su equipo adopta desde el primer día.</p>
+    <div class="cta-row">
+      <span class="btn primary"><svg class="ico"><use href="#i-sparkles"/></svg>Solicite una demostración</span>
+      <span class="btn ghost">Conozca los módulos <svg class="ico"><use href="#i-arrow"/></svg></span>
+    </div>
+
+    <div class="mock glass">
+      <div class="mock-bar">
+        <div class="crumbs">Flowly <svg class="ico"><use href="#i-arrow"/></svg> <b>Pagos y tesorería</b></div>
+        <div class="mock-company"><svg class="ico"><use href="#i-building"/></svg>Empresa activa: Grupo Comercial Andes, C.A. <span class="pill teal">VES</span></div>
+      </div>
+      <div class="kpis">
+        <div class="kpi" style="--kc:#c2610c"><div class="top"><span class="chip amber"><svg class="ico"><use href="#i-down"/></svg></span><span class="pill alert">CxP</span></div><div class="fig">Bs 139,20</div><div class="lbl">Cuentas por pagar</div></div>
+        <div class="kpi" style="--kc:#15803d"><div class="top"><span class="chip green"><svg class="ico"><use href="#i-up"/></svg></span><span class="pill ok">CxC</span></div><div class="fig">Bs 556,80</div><div class="lbl">Cuentas por cobrar</div></div>
+        <div class="kpi"><div class="top"><span class="chip teal"><svg class="ico"><use href="#i-db"/></svg></span><span class="pill ok">Stock al día</span></div><div class="fig">Bs 8.400,00</div><div class="lbl">Valor en inventario</div></div>
+        <div class="kpi" style="--kc:#1e40af"><div class="top"><span class="chip blue"><svg class="ico"><use href="#i-banknote"/></svg></span><span class="pill blue">2 bancos</span></div><div class="fig">Bs 25.280,80</div><div class="lbl">Bancos y caja</div></div>
+      </div>
+      <div class="mock-rows">
+        <div class="panel">
+          <h4>Órdenes de venta recientes</h4>
+          <div class="row"><span class="code">OV-0003</span><span>Distribuidora Norte, C.A.</span><span class="pill ok"><span class="dot"></span>Facturada</span></div>
+          <div class="row"><span class="code">OV-0002</span><span>Inversiones Caribe, S.A.</span><span class="pill ok"><span class="dot"></span>Facturada</span></div>
+          <div class="row"><span class="code">OC-0001</span><span>Proveedor Alfa, C.A.</span><span class="pill alert"><span class="dot"></span>Pendiente</span></div>
+        </div>
+        <div class="panel">
+          <h4>Flujo de caja del mes</h4>
+          <div class="bars"><div style="height:45%"></div><div style="height:62%"></div><div style="height:38%"></div><div style="height:74%"></div><div style="height:58%"></div><div style="height:88%"></div><div style="height:70%"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cover-badges">
+      <span><svg class="ico"><use href="#i-folder"/></svg>Expedientes y OCR</span>
+      <span><svg class="ico"><use href="#i-workflow"/></svg>Workflows de aprobación</span>
+      <span><svg class="ico"><use href="#i-banknote"/></svg>Tesorería multiempresa</span>
+      <span><svg class="ico"><use href="#i-scale"/></svg>Contabilidad automática</span>
+      <span><svg class="ico"><use href="#i-sparkles"/></svg>Asistente con IA</span>
+    </div>
+  </div>
+</section>
+
+<!-- =============================== PÁGINA 2 · PROBLEMA / SOLUCIÓN =============================== -->
+<section class="page">
+  <div class="orb teal" style="width:120mm;height:120mm;right:-40mm;top:-30mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand"><svg width="32" height="32"><use href="#logo"/></svg><div class="name">Flow<span>ly</span></div></div>
+      <span class="pagetag">01 · Por qué Flowly</span>
+    </div>
+    <span class="kicker">El reto de hoy</span>
+    <h2>Menos papeles, hojas de cálculo y correos. <em>Más control.</em></h2>
+    <p class="lead">La información crítica de su empresa vive dispersa: documentos en carpetas, facturas en el correo, inventario en Excel y la contabilidad en otro sistema. Flowly lo integra todo en un mismo flujo, trazable y seguro.</p>
+
+    <div class="versus">
+      <div class="vs-card glass before">
+        <h3><span class="chip amber"><svg class="ico"><use href="#i-clock"/></svg></span>Sin Flowly</h3>
+        <ul>
+          <li><svg class="ico"><use href="#i-x"/></svg>Documentos vencidos que nadie detecta a tiempo.</li>
+          <li><svg class="ico"><use href="#i-x"/></svg>Datos de cédulas y RIF transcritos a mano, con errores.</li>
+          <li><svg class="ico"><use href="#i-x"/></svg>Aprobaciones por correo, sin responsable ni historial.</li>
+          <li><svg class="ico"><use href="#i-x"/></svg>Facturas de proveedores perdidas o fuera del expediente.</li>
+          <li><svg class="ico"><use href="#i-x"/></svg>Inventario, pagos y contabilidad conciliados manualmente.</li>
+          <li><svg class="ico"><use href="#i-x"/></svg>Varias empresas mezcladas en las mismas hojas de cálculo.</li>
+        </ul>
+      </div>
+      <div class="vs-card glass after">
+        <h3><span class="chip grad"><svg class="ico"><use href="#i-check"/></svg></span>Con Flowly</h3>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Alertas automáticas de vencimientos y documentos faltantes.</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>OCR que lee cédulas y RIF y completa los datos por usted.</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Workflows visuales con bandeja de tareas y trazabilidad total.</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Cada factura se archiva sola en el expediente del proveedor.</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Compras y ventas que mueven inventario, bancos y asientos.</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Multiempresa real: cada razón social con su propia data.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="statband">
+      <div class="stat glass"><div class="n">1<small> plataforma</small></div><div class="t">Documentos, procesos y finanzas integrados, sin sistemas aislados.</div></div>
+      <div class="stat glass"><div class="n">6<small> procesos</small></div><div class="t">Contables automatizados con mapeo configurable por empresa.</div></div>
+      <div class="stat glass"><div class="n">2<small> modos</small></div><div class="t">Compra a proveedor y venta como proveedor en el mismo módulo.</div></div>
+      <div class="stat glass"><div class="n">100<small>%</small></div><div class="t">De las acciones registradas en una auditoría inmutable.</div></div>
+    </div>
+
+    <div class="quote">
+      <span class="chip"><svg class="ico"><use href="#i-target"/></svg></span>
+      <p>Flowly convierte la gestión documental en una ventaja competitiva: cada documento, aprobación y pago queda conectado, visible y listo para auditar.</p>
+    </div>
+
+    <div class="footer"><span><b>Flowly</b> · Gestión documental y tesorería</span><span>02</span></div>
+  </div>
+</section>
+
+<!-- =============================== PÁGINA 3 · MÓDULOS =============================== -->
+<section class="page">
+  <div class="orb blue" style="width:130mm;height:130mm;left:-50mm;bottom:-30mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand"><svg width="32" height="32"><use href="#logo"/></svg><div class="name">Flow<span>ly</span></div></div>
+      <span class="pagetag">02 · Plataforma</span>
+    </div>
+    <span class="kicker">Todo lo que su empresa necesita</span>
+    <h2>Módulos que trabajan <em>juntos</em>, no por separado.</h2>
+    <p class="lead">Active los módulos que necesita hoy y crezca sin migraciones. Todos comparten la misma información, los mismos permisos y la misma auditoría.</p>
+
+    <div class="grid-mod">
+      <div class="mod glass">
+        <div class="head"><span class="chip teal"><svg class="ico"><use href="#i-folder"/></svg></span><h3>Casos y expedientes</h3></div>
+        <p>Expediente único por cliente, proveedor, empleado o proyecto.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Categorías y campos dinámicos configurables</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Vista previa sin descargar y control de versiones</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Fechas de vencimiento y metadata editable</li>
+        </ul>
+      </div>
+      <div class="mod glass">
+        <div class="head"><span class="chip blue"><svg class="ico"><use href="#i-sparkles"/></svg></span><h3>OCR de cédula y RIF</h3></div>
+        <p>Lectura automática de documentos de identidad y fiscales.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Extrae número, nombres, razón social y fechas</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Procesamiento local: el documento no sale de su servidor</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Guarda la lectura junto al archivo original</li>
+        </ul>
+      </div>
+      <div class="mod glass">
+        <div class="head"><span class="chip green"><svg class="ico"><use href="#i-workflow"/></svg></span><h3>Workflows y tareas</h3></div>
+        <p>Diseñador visual de aprobaciones paso a paso.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Bandeja de tareas por usuario y por rol</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Aprobar o rechazar con observaciones</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Historial completo de cada decisión</li>
+        </ul>
+      </div>
+      <div class="mod glass">
+        <div class="head"><span class="chip amber"><svg class="ico"><use href="#i-bell"/></svg></span><h3>Alertas y Recursos humanos</h3></div>
+        <p>Cumplimiento documental bajo control, sin hojas de cálculo.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Avisos de documentos por vencer, vencidos o faltantes</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Expedientes laborales con la definición Empleado</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Panel de control con indicadores en tiempo real</li>
+        </ul>
+      </div>
+      <div class="mod glass">
+        <div class="head"><span class="chip grad"><svg class="ico"><use href="#i-banknote"/></svg></span><h3>Pagos y tesorería</h3></div>
+        <p>Compras, ventas, CxP, CxC, bancos y presupuestos.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Inventario con kardex y notas de entrega</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Facturación fiscal con plantilla dinámica</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Asientos contables generados automáticamente</li>
+        </ul>
+      </div>
+      <div class="mod glass">
+        <div class="head"><span class="chip teal"><svg class="ico"><use href="#i-chart"/></svg></span><h3>Reportes y auditoría</h3></div>
+        <p>Decisiones con datos y trazabilidad para auditores.</p>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Reportes dinámicos con filtros y exportación CSV</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Registro inmutable: quién, qué, cuándo y dónde</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Roles y permisos granulares por módulo y acción</li>
+        </ul>
+      </div>
+      <div class="mod glass wide">
+        <span class="chip grad" style="width:46px;height:46px;font-size:22px;border-radius:14px"><svg class="ico"><use href="#i-sparkles"/></svg></span>
+        <div>
+          <h3 style="margin-bottom:1mm">Asistente Flowly con inteligencia artificial</h3>
+          <p>Un chatbot integrado en cada pantalla que responde, paso a paso y en lenguaje natural, cómo usar cualquier módulo. Menos capacitación y menos tickets de soporte desde el primer día.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer"><span><b>Flowly</b> · Gestión documental y tesorería</span><span>03</span></div>
+  </div>
+</section>
+
+<!-- =============================== PÁGINA 4 · TESORERÍA =============================== -->
+<section class="page">
+  <div class="orb teal" style="width:140mm;height:140mm;right:-55mm;top:40mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand"><svg width="32" height="32"><use href="#logo"/></svg><div class="name">Flow<span>ly</span></div></div>
+      <span class="pagetag">03 · Pagos y tesorería</span>
+    </div>
+    <span class="kicker">Finanzas conectadas</span>
+    <h2>De la orden al asiento contable, <em>sin digitar dos veces.</em></h2>
+    <p class="lead">Cada operación actualiza automáticamente inventario, cuentas por pagar o cobrar, bancos, presupuesto y libro diario, y archiva la factura en el expediente del proveedor.</p>
+
+    <div class="flow">
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-clip"/></svg><span class="num">1</span></span><b>Orden de compra o venta</b><span>Vinculada al expediente del proveedor o cliente</span></div>
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-file"/></svg><span class="num">2</span></span><b>Factura fiscal</b><span>Correlativo, control e IVA automáticos</span></div>
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-db"/></svg><span class="num">3</span></span><b>Inventario</b><span>Entradas y salidas con kardex</span></div>
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-scale"/></svg><span class="num">4</span></span><b>Asiento contable</b><span>Según su mapeo por proceso</span></div>
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-banknote"/></svg><span class="num">5</span></span><b>Pago o cobro</b><span>Afecta banco, caja y presupuesto</span></div>
+      <div class="step"><span class="chip grad"><svg class="ico"><use href="#i-folder"/></svg><span class="num">6</span></span><b>Archivo automático</b><span>PDF guardado en el expediente único</span></div>
+    </div>
+
+    <div class="modes">
+      <div class="mode glass">
+        <h3><span class="chip amber"><svg class="ico"><use href="#i-swap"/></svg></span>Modo Compra · a proveedor</h3>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Órdenes de compra y recepción con nota de entrega</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Incremento de inventario al facturar</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Cuentas por pagar y carga de pagos por banco o caja</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Control de presupuesto por partida y empresa</li>
+        </ul>
+      </div>
+      <div class="mode glass">
+        <h3><span class="chip green"><svg class="ico"><use href="#i-up"/></svg></span>Modo Venta · como proveedor</h3>
+        <ul>
+          <li><svg class="ico"><use href="#i-check"/></svg>Selección de productos con validación de stock</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Rebaja de inventario y costo de ventas automáticos</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Facturación fiscal imprimible y despacho con firma</li>
+          <li><svg class="ico"><use href="#i-check"/></svg>Cuentas por cobrar y registro de cobros</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="tags">
+      <span class="tag"><svg class="ico"><use href="#i-db"/></svg>Inventario y kardex</span>
+      <span class="tag"><svg class="ico"><use href="#i-file"/></svg>Facturación fiscal dinámica</span>
+      <span class="tag"><svg class="ico"><use href="#i-list"/></svg>Notas de entrega</span>
+      <span class="tag"><svg class="ico"><use href="#i-building"/></svg>Bancos y transferencias</span>
+      <span class="tag"><svg class="ico"><use href="#i-target"/></svg>Presupuestos de pago</span>
+      <span class="tag"><svg class="ico"><use href="#i-scale"/></svg>Plan de cuentas y libro diario</span>
+      <span class="tag"><svg class="ico"><use href="#i-sliders"/></svg>Mapeo contable por proceso</span>
+    </div>
+
+    <div class="multi glass">
+      <div class="cos">
+        <div class="co on"><svg class="ico"><use href="#i-building"/></svg>Grupo Comercial Andes, C.A.<span class="cur">VES</span></div>
+        <div class="co"><svg class="ico"><use href="#i-building"/></svg>Distribuidora Norte, C.A.<span class="cur">USD</span></div>
+        <div class="co"><svg class="ico"><use href="#i-building"/></svg>Inversiones Caribe, S.A.<span class="cur">USD</span></div>
+      </div>
+      <div>
+        <span class="kicker">Multiempresa</span>
+        <h3 style="font-size:13pt;margin:1.5mm 0">Todas sus razones sociales, una sola plataforma.</h3>
+        <p style="margin:0;font-size:9pt;color:var(--ink-500)">Cambie de empresa con un clic. Cada una tiene su propio plan de cuentas, plantilla fiscal, inventario, bancos, presupuestos y libro diario, con aislamiento total de la información.</p>
+      </div>
+    </div>
+
+    <div class="footer"><span><b>Flowly</b> · Gestión documental y tesorería</span><span>04</span></div>
+  </div>
+</section>
+
+<!-- =============================== PÁGINA 5 · SEGURIDAD + IA =============================== -->
+<section class="page">
+  <div class="orb blue" style="width:130mm;height:130mm;right:-45mm;top:-35mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand"><svg width="32" height="32"><use href="#logo"/></svg><div class="name">Flow<span>ly</span></div></div>
+      <span class="pagetag">04 · Seguridad y tecnología</span>
+    </div>
+    <span class="kicker">Confianza empresarial</span>
+    <h2>Seguridad de nivel corporativo, <em>desde el diseño.</em></h2>
+    <p class="lead">Su información es su activo más valioso. Flowly está construido con las mejores prácticas de seguridad y puede operar en la nube o en sus propios servidores.</p>
+
+    <div class="sec-grid">
+      <div class="sec glass"><span class="chip teal"><svg class="ico"><use href="#i-db"/></svg></span><h3>Aislamiento por cliente</h3><p>Arquitectura multi-tenant con seguridad a nivel de fila en la base de datos.</p></div>
+      <div class="sec glass"><span class="chip blue"><svg class="ico"><use href="#i-users"/></svg></span><h3>Roles y permisos</h3><p>Control granular por módulo y acción: leer, crear, editar y aprobar.</p></div>
+      <div class="sec glass"><span class="chip green"><svg class="ico"><use href="#i-finger"/></svg></span><h3>Auditoría inmutable</h3><p>Cada acción queda registrada con usuario, fecha, IP y entidad afectada.</p></div>
+      <div class="sec glass"><span class="chip amber"><svg class="ico"><use href="#i-lock"/></svg></span><h3>Sesiones protegidas</h3><p>Conexión cifrada, rotación de tokens, bloqueo por intentos y cambio de clave obligatorio.</p></div>
+      <div class="sec glass"><span class="chip teal"><svg class="ico"><use href="#i-shield"/></svg></span><h3>Documentos resguardados</h3><p>Integridad por huella SHA-256, escaneo antivirus y almacenamiento compatible con S3.</p></div>
+      <div class="sec glass"><span class="chip blue"><svg class="ico"><use href="#i-history"/></svg></span><h3>Despliegue flexible</h3><p>Nube u on-premise con contenedores Docker. Usted decide dónde viven sus datos.</p></div>
+    </div>
+
+    <div class="ai glass">
+      <div>
+        <span class="kicker"><svg class="ico"><use href="#i-sparkles"/></svg>Asistente con IA</span>
+        <h3>Su equipo aprende Flowly conversando.</h3>
+        <p>El Asistente Flowly está disponible en todas las pantallas. Entiende en qué módulo está el usuario y le guía con pasos claros, usando los mismos nombres de botones y menús de la aplicación.</p>
+        <p style="margin:0">Adopción más rápida, menos capacitación presencial y respuestas inmediatas las 24 horas.</p>
+      </div>
+      <div class="chat">
+        <div class="chat-head"><span class="chip grad"><svg class="ico"><use href="#i-sparkles"/></svg></span>Asistente Flowly</div>
+        <div class="chat-body">
+          <div class="bub u">¿Cómo hago una venta que rebaje el inventario?</div>
+          <div class="bub a">En <b>Pagos y tesorería</b>:
+            <ol>
+              <li>Activa <b>Modo Venta</b>.</li>
+              <li>Pulsa <b>Nueva venta</b> y elige los productos.</li>
+              <li>Marca <b>Facturar y rebajar inventario</b>.</li>
+            </ol>
+          </div>
+          <div class="bub u">¿Y la factura queda en el expediente?</div>
+          <div class="bub a">Sí. Si eliges el expediente del cliente, el PDF se archiva solo en su categoría.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer"><span><b>Flowly</b> · Gestión documental y tesorería</span><span>05</span></div>
+  </div>
+</section>
+
+<!-- =============================== PÁGINA 6 · CIERRE / CTA =============================== -->
+<section class="page">
+  <div class="orb teal" style="width:140mm;height:140mm;left:-50mm;top:-40mm"></div>
+  <div class="content">
+    <div class="topline">
+      <div class="brand"><svg width="32" height="32"><use href="#logo"/></svg><div class="name">Flow<span>ly</span></div></div>
+      <span class="pagetag">05 · Implementación</span>
+    </div>
+    <span class="kicker">Para cada industria</span>
+    <h2>Diseñado para empresas que <em>no se pueden detener.</em></h2>
+    <p class="lead" style="margin-bottom:5mm">Flowly se adapta a su operación sin programación: usted define sus expedientes, categorías, campos y flujos de aprobación.</p>
+
+    <div class="ind">
+      <div class="glass"><span class="chip teal"><svg class="ico"><use href="#i-building"/></svg></span><h3>Comercio y distribución</h3><p>Compras, ventas, inventario y despachos conectados con la facturación.</p></div>
+      <div class="glass"><span class="chip blue"><svg class="ico"><use href="#i-scale"/></svg></span><h3>Servicios profesionales</h3><p>Expedientes de clientes, contratos y aprobaciones trazables.</p></div>
+      <div class="glass"><span class="chip green"><svg class="ico"><use href="#i-user"/></svg></span><h3>Recursos humanos</h3><p>Expedientes laborales completos y alertas de vencimiento.</p></div>
+      <div class="glass"><span class="chip amber"><svg class="ico"><use href="#i-dash"/></svg></span><h3>Grupos empresariales</h3><p>Varias razones sociales con información aislada y consolidada.</p></div>
+    </div>
+
+    <span class="kicker">Cómo empezamos</span>
+    <h3 style="font-size:13pt;margin:1mm 0 3mm">Puesta en marcha en cuatro pasos</h3>
+    <div class="impl">
+      <div class="glass"><div class="n">01</div><h3>Diagnóstico</h3><p>Entendemos sus procesos, documentos y estructura de empresas.</p></div>
+      <div class="glass"><div class="n">02</div><h3>Configuración</h3><p>Definiciones de caso, categorías, workflows, plan de cuentas y roles.</p></div>
+      <div class="glass"><div class="n">03</div><h3>Migración</h3><p>Carga de expedientes, productos, proveedores y saldos iniciales.</p></div>
+      <div class="glass"><div class="n">04</div><h3>Acompañamiento</h3><p>Capacitación del equipo y soporte, apoyado por el Asistente con IA.</p></div>
+    </div>
+
+    <div class="final">
+      <h2>Lleve su empresa al siguiente nivel con Flowly.</h2>
+      <p>Agende una demostración personalizada y vea, con sus propios procesos, cómo Flowly ordena sus documentos y automatiza sus finanzas.</p>
+      <div class="cta-row" style="position:relative;z-index:1">
+        <span class="btn white"><svg class="ico"><use href="#i-sparkles"/></svg>Solicite su demo gratuita</span>
+        <span class="btn outline">Hable con un asesor <svg class="ico"><use href="#i-arrow"/></svg></span>
+      </div>
+    </div>
+
+    <div class="footer"><span><b>Flowly</b> · Gestión documental y tesorería</span><span>06</span></div>
+  </div>
+</section>
+
+</body>
+</html>

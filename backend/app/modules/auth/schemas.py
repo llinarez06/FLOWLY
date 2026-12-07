@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 class LoginRequest(BaseModel):
-    tenant_slug: str = Field(min_length=2, max_length=64)
+    model_config = ConfigDict(extra="forbid")
+    tenant_slug: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]{1,63}$")
     email: EmailStr
-    password: str = Field(min_length=1)
+    # Límite superior para evitar payloads abusivos (DoS) contra bcrypt.
+    password: str = Field(min_length=1, max_length=256)
 
 
 class TokenPair(BaseModel):
@@ -18,9 +20,11 @@ class TokenPair(BaseModel):
 
 
 class RefreshRequest(BaseModel):
-    refresh_token: str
+    model_config = ConfigDict(extra="forbid")
+    refresh_token: str = Field(min_length=10, max_length=4096)
 
 
 class ChangePasswordRequest(BaseModel):
-    current_password: str
-    new_password: str = Field(min_length=10)
+    model_config = ConfigDict(extra="forbid")
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=10, max_length=256)

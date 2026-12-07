@@ -1,4 +1,4 @@
-"""Users endpoints: list, create, get, update, deactivate, reset password."""
+"""Users endpoints: CRUD, deactivate, unlock, revoke sessions, and reset password."""
 
 from __future__ import annotations
 
@@ -43,6 +43,7 @@ def create_user(
         full_name=payload.full_name,
         password=payload.password,
         role_ids=payload.role_ids,
+        actor=current,
     )
 
 
@@ -70,6 +71,7 @@ def update_user(
         active=payload.active,
         role_ids=payload.role_ids,
         password=payload.password,
+        actor=current,
     )
 
 
@@ -85,7 +87,7 @@ def deactivate_user(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No puedes desactivar tu propia cuenta",
         )
-    service.deactivate_user(db, user)
+    service.deactivate_user(db, user, actor=current)
 
 
 @router.post("/{user_id}/reset-password", response_model=UserRead)
@@ -96,4 +98,24 @@ def reset_password(
     db: Session = Depends(get_db),
 ) -> object:
     user = _get_or_404(current.tenant_id, user_id, db)
-    return service.reset_password(db, user, payload.new_password)
+    return service.reset_password(db, user, payload.new_password, actor=current)
+
+
+@router.post("/{user_id}/unlock", response_model=UserRead)
+def unlock_user(
+    user_id: UUID,
+    current: CurrentUser = Depends(require_permission("usuarios", "editar")),
+    db: Session = Depends(get_db),
+) -> object:
+    user = _get_or_404(current.tenant_id, user_id, db)
+    return service.unlock_user(db, user, actor=current)
+
+
+@router.post("/{user_id}/revoke-sessions", response_model=UserRead)
+def revoke_sessions(
+    user_id: UUID,
+    current: CurrentUser = Depends(require_permission("usuarios", "editar")),
+    db: Session = Depends(get_db),
+) -> object:
+    user = _get_or_404(current.tenant_id, user_id, db)
+    return service.revoke_sessions(db, user, actor=current)

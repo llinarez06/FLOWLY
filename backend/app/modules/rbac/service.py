@@ -2,19 +2,25 @@
 
 Public interface of the module: other modules may import these functions,
 never ``rbac.repository`` directly.
+
+Anti-escalation rules (OWASP A01):
+- Only a super_admin can assign system roles (super_admin).
+- A non super_admin can only grant (in a role) or assign (to a user) the
+  permissions they already hold themselves.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Iterable, Sequence
+from typing import Any, Protocol
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.modules.rbac.models import Role
+from app.domain.permissions import all_permissions
+from app.modules.rbac.models import Role, UserRole
 from app.modules.rbac.repository import (
     assign_role_to_user as _assign_role_to_user,
 )
@@ -31,27 +37,119 @@ from app.modules.rbac.repository import (
     list_roles as _list_roles,
 )
 
+RESERVED_ROLE_NAMES = frozenset({"super_admin", "superadmin", "root", "admin_plataforma"})
+
+
+class PermissionActor(Protocol):
+    id: UUID
+    tenant_id: UUID
+    role_ids: list[UUID]
+    is_super_admin: bool
+
+
+def _granted(perms: Any) -> dict[str, set[str]]:
+    modulos: dict[str, Any] = perms.get("modulos", {}) if isinstance(perms, dict) else {}
+    out: dict[str, set[str]] = {}
+    for module, actions in modulos.items():
+        if isinstance(actions, dict):
+            granted = {a for a, v in actions.items() if v is True}
+            if granted:
+                out[module] = granted
+    return out
+
 
 def has_permission(db: Session, role_ids: Sequence[UUID], module: str, action: str) -> bool:
-    """Return True if ANY of the user's roles grants ``module.action``.
-
-    Restrictions on the role can strip the permission (blocked folders,
-    document types, etc.). Kept simple in Sprint 1 — full ACL cascade
-    lands in the entities sprint.
-    """
+    """Return True if ANY of the user's roles grants ``module.action``."""
     if not role_ids:
         return False
     stmt = select(Role.permissions).where(Role.id.in_(list(role_ids)))
-    for (perms,) in db.execute(stmt):
-        modulos: dict[str, Any] = perms.get("modulos", {}) if isinstance(perms, dict) else {}
-        actions = modulos.get(module, {})
-        if actions.get(action) is True:
-            return True
-    return False
+    return any(action in _granted(perms).get(module, set()) for (perms,) in db.execute(stmt))
+
+
+def effective_permissions(
+    db: Session, role_ids: Sequence[UUID], *, is_super_admin: bool = False
+) -> dict[str, set[str]]:
+    """Union of every permission granted by the user's roles."""
+    if is_super_admin:
+        return all_permissions()
+    merged: dict[str, set[str]] = {}
+    if not role_ids:
+        return merged
+    for (perms,) in db.execute(select(Role.permissions).where(Role.id.in_(list(role_ids)))):
+        for module, actions in _granted(perms).items():
+            merged.setdefault(module, set()).update(actions)
+    return merged
+
+
+def _missing(requested: dict[str, set[str]], held: dict[str, set[str]]) -> list[str]:
+    return sorted(
+        f"{module}.{action}"
+        for module, actions in requested.items()
+        for action in actions
+        if action not in held.get(module, set())
+    )
+
+
+def assert_can_grant(db: Session, actor: PermissionActor, permissions: dict[str, Any]) -> None:
+    """Block granting permissions the actor does not hold (privilege escalation)."""
+    if actor.is_super_admin:
+        return
+    held = effective_permissions(db, actor.role_ids)
+    missing = _missing(_granted(permissions), held)
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No puede otorgar permisos que usted no posee: " + ", ".join(missing[:12]),
+        )
+
+
+def assert_can_assign_roles(db: Session, actor: PermissionActor, roles: Iterable[Role]) -> None:
+    """Block assigning system roles or roles broader than the actor's permissions."""
+    if actor.is_super_admin:
+        return
+    held = effective_permissions(db, actor.role_ids)
+    for role in roles:
+        if role.is_system:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Solo un super_admin puede asignar el rol de sistema «{role.name}»",
+            )
+        missing = _missing(_granted(role.permissions), held)
+        if missing:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"No puede asignar el rol «{role.name}»: incluye permisos que usted no "
+                    "posee (" + ", ".join(missing[:8]) + ")"
+                ),
+            )
+
+
+def resolve_tenant_roles(db: Session, tenant_id: UUID, role_ids: Iterable[UUID]) -> list[Role]:
+    roles: list[Role] = []
+    for role_id in dict.fromkeys(role_ids):
+        role = _get_role(db, role_id)
+        if role is None or role.tenant_id != tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uno de los roles indicados no existe en este tenant",
+            )
+        roles.append(role)
+    return roles
 
 
 def list_roles(db: Session, tenant_id: UUID) -> Sequence[Role]:
     return _list_roles(db, tenant_id)
+
+
+def role_user_counts(db: Session, tenant_id: UUID) -> dict[UUID, int]:
+    rows = db.execute(
+        select(UserRole.role_id, func.count(UserRole.user_id))
+        .join(Role, Role.id == UserRole.role_id)
+        .where(Role.tenant_id == tenant_id)
+        .group_by(UserRole.role_id)
+    ).all()
+    return {role_id: int(count) for role_id, count in rows}
 
 
 def get_role(db: Session, role_id: UUID) -> Role | None:
@@ -67,15 +165,21 @@ def assign_role(db: Session, user_id: UUID, role_id: UUID) -> None:
 def create_empty_role(
     db: Session, *, tenant_id: UUID, name: str, description: str | None = None
 ) -> Role:
-    if get_role_by_name(db, tenant_id, name) is not None:
+    clean = name.strip()
+    if clean.lower() in RESERVED_ROLE_NAMES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"El nombre «{clean}» está reservado por el sistema",
+        )
+    if get_role_by_name(db, tenant_id, clean) is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Ya existe un rol con nombre {name}",
+            detail=f"Ya existe un rol con nombre {clean}",
         )
     return _create_role(
         db,
         tenant_id=tenant_id,
-        name=name,
+        name=clean,
         description=description,
         permissions={"modulos": {}, "restricciones": {}, "scoped": {}},
     )
@@ -97,10 +201,16 @@ def ensure_super_admin_role(db: Session, tenant_id: UUID) -> Role:
 
 
 __all__ = [
+    "RESERVED_ROLE_NAMES",
+    "assert_can_assign_roles",
+    "assert_can_grant",
     "assign_role",
     "create_empty_role",
+    "effective_permissions",
     "ensure_super_admin_role",
     "get_role",
     "has_permission",
     "list_roles",
+    "resolve_tenant_roles",
+    "role_user_counts",
 ]

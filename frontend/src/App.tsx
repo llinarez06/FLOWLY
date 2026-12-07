@@ -18,6 +18,7 @@ import { AuditPage } from './modules/audit/AuditPage';
 import { PaymentsPage } from './modules/payments/PaymentsPage';
 import { CompaniesPage } from './modules/companies/CompaniesPage';
 import { UsersPage } from './modules/users/UsersPage';
+import { TenantsPage } from './modules/tenants/TenantsPage';
 import { useAuth } from './core/auth';
 import { Icon } from './components/Icon';
 import { ToastHost } from './components/ToastHost';
@@ -96,6 +97,7 @@ export default function App() {
         />
         <Route path="documents" element={<DocumentsPage />} />
         <Route path="users" element={<UsersPage />} />
+        <Route path="tenants" element={<TenantsPage />} />
         <Route path="rbac/roles" element={<RoleEditor />} />
         <Route path="tasks" element={<TasksPage />} />
         <Route path="workflows" element={<WorkflowsPage />} />

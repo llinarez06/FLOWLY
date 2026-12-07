@@ -92,13 +92,24 @@ def me(
     current: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, object]:
+    from app.modules.tenants.service import get_tenant
+
     perms = effective_permissions(db, current.role_ids, is_super_admin=current.is_super_admin)
+    tenant = get_tenant(db, current.tenant_id)
+    is_platform_admin = bool(
+        current.is_super_admin
+        and tenant is not None
+        and tenant.slug == settings.platform_tenant_slug
+    )
     return {
         "id": str(current.id),
         "tenant_id": str(current.tenant_id),
+        "tenant_slug": tenant.slug if tenant else "",
+        "tenant_name": tenant.name if tenant else "",
         "email": current.email,
         "full_name": current.full_name,
         "role_ids": [str(r) for r in current.role_ids],
         "is_super_admin": current.is_super_admin,
+        "is_platform_admin": is_platform_admin,
         "permissions": {module: sorted(actions) for module, actions in sorted(perms.items())},
     }

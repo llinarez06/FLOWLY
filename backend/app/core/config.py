@@ -103,9 +103,9 @@ class Settings(BaseSettings):
 
     # --- Seed inicial ---
     SEED_TENANT_SLUG: str = "demo"
-    SEED_TENANT_NAME: str = "Tenant Demo"
-    SEED_ADMIN_EMAIL: str = "admin@demo.bitconsulting.com"
-    SEED_ADMIN_PASSWORD: str = "ChangeMe123!"
+    SEED_TENANT_NAME: str = "Flowly Plataforma"
+    SEED_ADMIN_EMAIL: str = "admin@flowly.app"
+    SEED_ADMIN_PASSWORD: str = "Adm1n#K9!vX2pQ"
 
     @field_validator("SECRET_KEY")
     @classmethod

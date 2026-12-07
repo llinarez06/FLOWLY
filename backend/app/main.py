@@ -41,6 +41,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
             head=pending,
             fix="alembic upgrade head  (Docker: docker compose exec backend alembic upgrade head)",
         )
+    else:
+        from app.modules.tenants.service import ensure_platform_admin
+
+        ensure_platform_admin()
     yield
     log.info("app.stopping")
 

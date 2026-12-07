@@ -11,6 +11,7 @@ type NavItem = {
   label: string;
   ready: boolean;
   module?: string;
+  platformOnly?: boolean;
 };
 
 type NavSection = {
@@ -42,6 +43,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     label: 'Configuración',
     items: [
+      { to: '/tenants', icon: 'building-2', label: 'Organizaciones', ready: true, platformOnly: true },
       { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true, module: 'pagos' },
       { to: '/users', icon: 'users', label: 'Usuarios', ready: true, module: 'usuarios' },
       { to: '/rbac/roles', icon: 'shield-check', label: 'Roles y permisos', ready: true, module: 'rbac' },
@@ -181,11 +183,14 @@ export function Layout() {
   }, [location.pathname]);
 
   const visibleSections = useMemo(() => {
-    const enforce = Boolean(me && !me.is_super_admin && me.permissions);
-    if (!enforce) return NAV_SECTIONS;
+    const enforcePerms = Boolean(me && !me.is_super_admin && me.permissions);
     return NAV_SECTIONS.map((section) => ({
       ...section,
-      items: section.items.filter((item) => !item.module || can(me, item.module, 'leer')),
+      items: section.items.filter((item) => {
+        if (item.platformOnly) return Boolean(me?.is_platform_admin);
+        if (!enforcePerms) return true;
+        return !item.module || can(me, item.module, 'leer');
+      }),
     })).filter((section) => section.items.length > 0);
   }, [me]);
 

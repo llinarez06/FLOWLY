@@ -8,12 +8,14 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.core.database import set_current_tenant
-from app.core.security import validate_password_strength
+from app.core.config import settings
+from app.core.database import session_scope, set_current_tenant
+from app.core.logging import log
+from app.core.security import password_policy_message, validate_password_strength
 from app.modules.rbac.service import ensure_super_admin_role
 from app.modules.tenants import repository as repo
 from app.modules.tenants.models import Tenant
-from app.modules.users.service import create_user, get_by_email
+from app.modules.users.service import create_user, get_by_email, list_users
 
 
 def list_tenants(db: Session) -> Sequence[Tenant]:
@@ -56,11 +58,13 @@ def create_tenant(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Para crear el admin inicial se requieren email, nombre y password",
             )
-        problems = validate_password_strength(admin_password)
+        problems = validate_password_strength(
+            admin_password, email=admin_email, full_name=admin_full_name
+        )
         if problems:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail={"errors": problems},
+                detail=password_policy_message(problems),
             )
         if get_by_email(db, tenant.id, admin_email) is None:
             create_user(
@@ -77,7 +81,47 @@ def create_tenant(
     return tenant
 
 
+def ensure_platform_admin() -> None:
+    """Crea de forma idempotente el tenant de plataforma y su super_admin inicial.
+
+    Se ejecuta al arrancar la API cuando la base está vacía (p. ej. primer
+    despliegue en Seenode) sin inyectar datos demo de negocio.
+    """
+    slug = settings.platform_tenant_slug
+    email = settings.SEED_ADMIN_EMAIL.strip().lower()
+    password = settings.SEED_ADMIN_PASSWORD
+    if not slug or not email or not password:
+        return
+    try:
+        with session_scope() as db:
+            tenant = repo.get_by_slug(db, slug)
+            if tenant is None:
+                tenant = repo.create(db, slug=slug, name=settings.SEED_TENANT_NAME)
+                log.info("bootstrap.platform_tenant_created", slug=slug)
+            set_current_tenant(db, tenant.id)
+            role = ensure_super_admin_role(db, tenant.id)
+            existing_users = list_users(db, tenant.id)
+            if not existing_users and get_by_email(db, tenant.id, email) is None:
+                create_user(
+                    db,
+                    tenant_id=tenant.id,
+                    email=email,
+                    full_name="Super Administrador",
+                    password=password,
+                    role_ids=[role.id],
+                    commit=False,
+                )
+                log.info("bootstrap.platform_admin_created", tenant=slug, email=email)
+    except Exception as exc:
+        log.warning("bootstrap.platform_admin_skipped", error=str(exc))
+
+
 def update_tenant(db: Session, tenant: Tenant, *, name: str | None, active: bool | None) -> Tenant:
+    if active is False and tenant.slug == settings.platform_tenant_slug:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No se puede desactivar el tenant principal de la plataforma",
+        )
     if name is not None:
         tenant.name = name
     if active is not None:

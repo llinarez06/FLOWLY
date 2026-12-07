@@ -30,10 +30,13 @@ type LoginResponse = {
 export type Me = {
   id: string;
   tenant_id: string;
+  tenant_slug?: string;
+  tenant_name?: string;
   email: string;
   full_name: string;
   role_ids: string[];
   is_super_admin: boolean;
+  is_platform_admin?: boolean;
   permissions?: Record<string, string[]>;
 };
 

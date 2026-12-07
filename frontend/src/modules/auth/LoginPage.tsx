@@ -7,8 +7,8 @@ import { FlowlyMark, FlowlyWordmark } from '../../components/FlowlyLogo';
 export function LoginPage() {
   const login = useAuth((s) => s.login);
   const navigate = useNavigate();
-  const [tenant, setTenant] = useState('demo');
-  const [email, setEmail] = useState('admin@demo.bitconsulting.com');
+  const [tenant, setTenant] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -75,11 +75,12 @@ export function LoginPage() {
 
           <div className="form-stack">
             <div>
-              <label htmlFor="tenant">Tenant</label>
+              <label htmlFor="tenant">Empresa / Tenant</label>
               <input
                 id="tenant"
+                placeholder="Ej. miempresa"
                 value={tenant}
-                onChange={(e) => setTenant(e.target.value)}
+                onChange={(e) => setTenant(e.target.value.toLowerCase().trim())}
                 autoComplete="organization"
                 required
               />
@@ -90,6 +91,7 @@ export function LoginPage() {
               <input
                 id="email"
                 type="email"
+                placeholder="usuario@empresa.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="username"

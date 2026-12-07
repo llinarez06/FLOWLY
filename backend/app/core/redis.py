@@ -24,11 +24,17 @@ _mem_lock = threading.Lock()
 _mem_revoked: dict[str, float] = {}
 
 
-def get_redis() -> Redis:
+_VALID_SCHEMES = ("redis://", "rediss://", "unix://")
+
+
+def get_redis() -> Redis | None:
     global _client
+    url = (settings.REDIS_URL or "").strip()
+    if not url.startswith(_VALID_SCHEMES):
+        return None
     if _client is None:
         _client = Redis.from_url(
-            settings.REDIS_URL,
+            url,
             decode_responses=True,
             socket_connect_timeout=1.0,
             socket_timeout=1.0,
@@ -65,7 +71,11 @@ def _try_redis() -> Redis | None:
     global _redis_disabled_until
     if time.monotonic() < _redis_disabled_until:
         return None
-    return get_redis()
+    try:
+        return get_redis()
+    except (RedisError, ValueError, OSError) as exc:
+        _mark_redis_unavailable(exc)
+        return None
 
 
 def _mark_redis_unavailable(exc: Exception) -> None:
@@ -80,7 +90,7 @@ def revoke_token(jti: str, ttl_seconds: int) -> None:
         try:
             client.setex(f"revoked:{jti}", max(1, ttl_seconds), "1")
             return
-        except RedisError as exc:
+        except (RedisError, ValueError, OSError) as exc:
             _mark_redis_unavailable(exc)
     _mem_revoke(jti, ttl_seconds)
 
@@ -92,6 +102,6 @@ def is_revoked(jti: str) -> bool:
     if client is not None:
         try:
             return bool(client.exists(f"revoked:{jti}"))
-        except RedisError as exc:
+        except (RedisError, ValueError, OSError) as exc:
             _mark_redis_unavailable(exc)
     return False

@@ -1,24 +1,97 @@
-"""Redis client and blocklist helpers for token revocation."""
+"""Redis client and blocklist helpers for token revocation.
+
+When Redis is unavailable (e.g. single-instance PaaS deployments without a Redis
+add-on), revocation falls back gracefully to a thread-safe in-memory TTL store
+instead of raising HTTP 500. Persistent session invalidation on password change,
+reset, deactivation, and refresh reuse is also enforced via ``users.token_version``
+in PostgreSQL.
+"""
 
 from __future__ import annotations
 
+import threading
+import time
+
 from redis import Redis
+from redis.exceptions import RedisError
 
 from app.core.config import settings
+from app.core.logging import log
 
 _client: Redis | None = None
+_redis_disabled_until: float = 0.0
+_mem_lock = threading.Lock()
+_mem_revoked: dict[str, float] = {}
 
 
 def get_redis() -> Redis:
     global _client
     if _client is None:
-        _client = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        _client = Redis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=1.0,
+            socket_timeout=1.0,
+        )
     return _client
 
 
+def _mem_prune(now: float) -> None:
+    expired = [k for k, exp in _mem_revoked.items() if exp <= now]
+    for k in expired:
+        _mem_revoked.pop(k, None)
+
+
+def _mem_revoke(jti: str, ttl_seconds: int) -> None:
+    now = time.monotonic()
+    with _mem_lock:
+        _mem_prune(now)
+        _mem_revoked[jti] = now + max(1, ttl_seconds)
+
+
+def _mem_is_revoked(jti: str) -> bool:
+    now = time.monotonic()
+    with _mem_lock:
+        exp = _mem_revoked.get(jti)
+        if exp is None:
+            return False
+        if exp <= now:
+            _mem_revoked.pop(jti, None)
+            return False
+        return True
+
+
+def _try_redis() -> Redis | None:
+    global _redis_disabled_until
+    if time.monotonic() < _redis_disabled_until:
+        return None
+    return get_redis()
+
+
+def _mark_redis_unavailable(exc: Exception) -> None:
+    global _redis_disabled_until
+    _redis_disabled_until = time.monotonic() + 60.0
+    log.warning("redis.unavailable_fallback_memory", error=str(exc))
+
+
 def revoke_token(jti: str, ttl_seconds: int) -> None:
-    get_redis().setex(f"revoked:{jti}", ttl_seconds, "1")
+    client = _try_redis()
+    if client is not None:
+        try:
+            client.setex(f"revoked:{jti}", max(1, ttl_seconds), "1")
+            return
+        except RedisError as exc:
+            _mark_redis_unavailable(exc)
+    _mem_revoke(jti, ttl_seconds)
 
 
 def is_revoked(jti: str) -> bool:
-    return bool(get_redis().exists(f"revoked:{jti}"))
+    if _mem_is_revoked(jti):
+        return True
+    client = _try_redis()
+    if client is not None:
+        try:
+            return bool(client.exists(f"revoked:{jti}"))
+        except RedisError as exc:
+            _mark_redis_unavailable(exc)
+    return False

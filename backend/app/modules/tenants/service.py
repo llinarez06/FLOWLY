@@ -11,11 +11,12 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import session_scope, set_current_tenant
 from app.core.logging import log
-from app.core.security import password_policy_message, validate_password_strength
-from app.modules.rbac.service import ensure_super_admin_role
+from app.core.security import hash_password, password_policy_message, validate_password_strength
+from app.modules.rbac.service import assign_role, ensure_super_admin_role
 from app.modules.tenants import repository as repo
 from app.modules.tenants.models import Tenant
-from app.modules.users.service import create_user, get_by_email, list_users
+from app.modules.users import repository as users_repo
+from app.modules.users.service import create_user, get_by_email
 
 
 def list_tenants(db: Session) -> Sequence[Tenant]:
@@ -84,10 +85,12 @@ def create_tenant(
 def ensure_platform_admin() -> None:
     """Crea de forma idempotente el tenant de plataforma y su super_admin inicial.
 
-    Se ejecuta al arrancar la API cuando la base está vacía (p. ej. primer
-    despliegue en Seenode) sin inyectar datos demo de negocio.
+    Se ejecuta al arrancar la API cuando el tenant/usuario inicial aún no existe
+    (p. ej. primer despliegue en Seenode) sin inyectar datos demo de negocio.
+    La contraseña temporal configurada en SEED_ADMIN_PASSWORD se acepta aunque
+    use palabras simples porque el usuario deberá cambiarla al primer ingreso.
     """
-    slug = settings.platform_tenant_slug
+    slug = settings.platform_tenant_slug.lower()
     email = settings.SEED_ADMIN_EMAIL.strip().lower()
     password = settings.SEED_ADMIN_PASSWORD
     if not slug or not email or not password:
@@ -100,17 +103,16 @@ def ensure_platform_admin() -> None:
                 log.info("bootstrap.platform_tenant_created", slug=slug)
             set_current_tenant(db, tenant.id)
             role = ensure_super_admin_role(db, tenant.id)
-            existing_users = list_users(db, tenant.id)
-            if not existing_users and get_by_email(db, tenant.id, email) is None:
-                create_user(
+            if get_by_email(db, tenant.id, email) is None:
+                user = users_repo.create(
                     db,
                     tenant_id=tenant.id,
                     email=email,
+                    password_hash=hash_password(password),
                     full_name="Super Administrador",
-                    password=password,
-                    role_ids=[role.id],
-                    commit=False,
+                    must_change_password=True,
                 )
+                assign_role(db, user.id, role.id)
                 log.info("bootstrap.platform_admin_created", tenant=slug, email=email)
     except Exception as exc:
         log.warning("bootstrap.platform_admin_skipped", error=str(exc))

@@ -6,9 +6,10 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Date, and_, case, cast, distinct, func, select
+from sqlalchemy import Date, and_, case, cast, distinct, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.modules.audit.models import AuditEvent
 from app.modules.cases.models import Case
 from app.modules.documents.models import Document
 from app.modules.rbac.models import Role
@@ -28,6 +29,10 @@ def strategic(db: Session, tenant_id: UUID, today: date) -> dict[str, Any]:
             Case.tenant_id == tenant_id
         )
     ).one()
+    no_vencido = or_(
+        Document.fecha_vencimiento.is_(None),
+        Document.fecha_vencimiento > today + timedelta(days=30),
+    )
     docs = db.execute(
         select(
             func.count(Document.id),
@@ -41,10 +46,26 @@ def strategic(db: Session, tenant_id: UUID, today: date) -> dict[str, Any]:
                     Document.fecha_vencimiento <= today + timedelta(days=30),
                 )
             ),
+            func.count(Document.id).filter(
+                and_(no_vencido, Document.estado_revision == "aprobado")
+            ),
+            func.count(Document.id).filter(
+                and_(no_vencido, Document.estado_revision != "aprobado")
+            ),
             func.coalesce(func.sum(Document.size_bytes), 0),
         ).where(Document.tenant_id == tenant_id)
     ).one()
-    total_docs, aprobados, rechazados, en_revision, vencidos, por_vencer, bytes_total = docs
+    (
+        total_docs,
+        aprobados,
+        rechazados,
+        en_revision,
+        vencidos,
+        por_vencer,
+        vigentes,
+        en_tramite,
+        bytes_total,
+    ) = docs
 
     # Completitud: categorías de la definición con al menos un documento en el caso.
     cats_per_def = (
@@ -121,6 +142,12 @@ def strategic(db: Session, tenant_id: UUID, today: date) -> dict[str, Any]:
         "documentos_pendientes": total_docs - aprobados - rechazados - en_revision,
         "documentos_vencidos": vencidos,
         "documentos_por_vencer_30d": por_vencer,
+        "estado_documental": {
+            "Vigente": vigentes,
+            "Por vencer": por_vencer,
+            "Vencido": vencidos,
+            "En trámite": en_tramite,
+        },
         "almacenamiento_mb": round(int(bytes_total) / (1024 * 1024), 2),
         "completitud_por_definicion": completitud,
         "crecimiento_mensual": crecimiento,
@@ -167,6 +194,7 @@ def operational(db: Session, tenant_id: UUID, today: date, dias: int) -> dict[st
         .limit(12)
     ).all()
 
+    prev_since = since - timedelta(days=dias)
     day = cast(func.date_trunc("day", Document.created_at), Date)
     uploads = dict(
         db.execute(
@@ -175,6 +203,30 @@ def operational(db: Session, tenant_id: UUID, today: date, dias: int) -> dict[st
             .group_by(day)
         ).all()
     )
+    vday = cast(
+        func.date_trunc("day", func.coalesce(Document.revisado_at, Document.updated_at)), Date
+    )
+    validated_by_day = dict(
+        db.execute(
+            select(vday, func.count(Document.id))
+            .where(
+                Document.tenant_id == tenant_id,
+                Document.estado_revision == "aprobado",
+                func.coalesce(Document.revisado_at, Document.updated_at) >= since,
+            )
+            .group_by(vday)
+        ).all()
+    )
+    prev_uploads, prev_validated = db.execute(
+        select(
+            func.count(Document.id),
+            func.count(Document.id).filter(Document.estado_revision == "aprobado"),
+        ).where(
+            Document.tenant_id == tenant_id,
+            Document.created_at >= prev_since,
+            Document.created_at < since,
+        )
+    ).one()
     tday = cast(func.date_trunc("day", Task.completada_at), Date)
     done = dict(
         db.execute(
@@ -194,9 +246,32 @@ def operational(db: Session, tenant_id: UUID, today: date, dias: int) -> dict[st
             {
                 "fecha": d.isoformat(),
                 "cargas": uploads.get(d, 0),
+                "validados": validated_by_day.get(d, 0),
                 "tareas_completadas": done.get(d, 0),
             }
         )
+
+    recent_events = (
+        db.execute(
+            select(AuditEvent)
+            .where(AuditEvent.tenant_id == tenant_id)
+            .order_by(AuditEvent.created_at.desc(), AuditEvent.seq.desc())
+            .limit(8)
+        )
+        .scalars()
+        .all()
+    )
+    actividad_reciente = [
+        {
+            "id": str(ev.id),
+            "accion": ev.accion,
+            "entidad_tipo": ev.entidad_tipo,
+            "actor_nombre": ev.actor_nombre or "Sistema",
+            "descripcion": ev.descripcion or ev.accion,
+            "created_at": ev.created_at.isoformat(),
+        }
+        for ev in recent_events
+    ]
 
     cuellos: list[dict[str, Any]] = []
     for instance in (
@@ -238,6 +313,11 @@ def operational(db: Session, tenant_id: UUID, today: date, dias: int) -> dict[st
             {"responsable": r, "abiertas": a, "vencidas": v} for r, a, v in carga_rows
         ],
         "actividad_diaria": serie,
+        "cargas_periodo_actual": sum(uploads.values()),
+        "cargas_periodo_anterior": prev_uploads,
+        "validados_periodo_actual": sum(validated_by_day.values()),
+        "validados_periodo_anterior": prev_validated,
+        "actividad_reciente": actividad_reciente,
         "procesos_por_paso": procesos,
         "procesos": {
             "en_curso": instancias.get("en_curso", 0),

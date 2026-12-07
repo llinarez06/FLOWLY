@@ -196,13 +196,17 @@ def ensure_defaults(
             .first()
         )
         if company is None:
+            from app.modules.tenants.models import Tenant
+
+            tenant_row = db.get(Tenant, tenant_id)
+            tenant_name = (tenant_row.name if tenant_row else "").strip() or "Empresa Principal"
             company = TreasuryCompany(
                 tenant_id=tenant_id,
-                nombre="BitConsulting Demo, C.A.",
-                rif="J-40123456-7",
-                direccion_fiscal="Av. Principal, Torre Empresarial, Piso 4, Caracas, Venezuela",
-                telefono="+58 212 555-0190",
-                correo="administracion@demo.bitconsulting.com",
+                nombre=tenant_name,
+                rif="",
+                direccion_fiscal="",
+                telefono="",
+                correo="",
                 moneda="VES",
             )
             db.add(company)

@@ -400,7 +400,7 @@ export function CompaniesPage() {
                   id="cfg-comp-name"
                   type="text"
                   maxLength={160}
-                  placeholder="Ej. Grupo Empresarial Demo, C.A."
+                  placeholder="Ej. Inversiones Andina, C.A."
                   value={form.nombre}
                   onChange={(e) => setForm({ ...form, nombre: e.target.value })}
                 />

@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8000
     APP_CORS_ORIGINS: str = "http://localhost:5173"
+    # Directorio del frontend compilado (dist/) para despliegues todo-en-uno
+    # (p. ej. Seenode). Vacío = autodetección en /app/static_frontend si existe.
+    FRONTEND_DIST_DIR: str = ""
 
     # --- DB ---
     DATABASE_URL: str

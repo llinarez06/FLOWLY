@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -87,7 +90,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
         response.headers["X-Permitted-Cross-Domain-Policies"] = "none"
-        response.headers["Cache-Control"] = response.headers.get("Cache-Control", "no-store")
+        if request.url.path.startswith("/assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = response.headers.get("Cache-Control", "no-store")
         if request.url.path.startswith("/api/"):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'none'; frame-ancestors 'none'"
@@ -162,3 +168,37 @@ def health() -> dict[str, str]:
             "detail": f"Migraciones pendientes: ejecute «alembic upgrade head» (head={pending})",
         }
     return {"status": "ok"}
+
+
+def _resolve_spa_dir() -> Path | None:
+    """Devuelve el directorio dist/ del frontend si está empaquetado junto a la API."""
+    candidates: list[Path] = []
+    if settings.FRONTEND_DIST_DIR.strip():
+        candidates.append(Path(settings.FRONTEND_DIST_DIR.strip()))
+    candidates.append(Path(__file__).resolve().parent.parent / "static_frontend")
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if (resolved / "index.html").is_file():
+            return resolved
+    return None
+
+
+def _mount_spa(target_app: FastAPI, spa_dir: Path) -> None:
+    assets_dir = spa_dir / "assets"
+    if assets_dir.is_dir():
+        target_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa-assets")
+
+    @target_app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str) -> FileResponse:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if full_path:
+            target = (spa_dir / full_path).resolve()
+            if target.is_relative_to(spa_dir) and target.is_file():
+                return FileResponse(target)
+        return FileResponse(spa_dir / "index.html")
+
+
+_SPA_DIR = _resolve_spa_dir()
+if _SPA_DIR is not None:
+    _mount_spa(app, _SPA_DIR)

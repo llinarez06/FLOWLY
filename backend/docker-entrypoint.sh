@@ -16,4 +16,4 @@ else
 fi
 
 echo "[entrypoint] iniciando API..."
-exec uvicorn app.main:app --host 0.0.0.0 --port "${APP_PORT:-8000}" --no-server-header --proxy-headers
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-${APP_PORT:-8000}}" --no-server-header --proxy-headers

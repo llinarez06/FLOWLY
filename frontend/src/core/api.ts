@@ -57,7 +57,17 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     const refreshed = await useAuth.getState().silentRefresh();
     if (refreshed) resp = await raw(path, init);
   }
-  return handle<T>(resp);
+  const result = await handle<T>(resp);
+  const method = (init.method || 'GET').toUpperCase();
+  if (
+    method !== 'GET' &&
+    !path.startsWith('/notifications') &&
+    !path.startsWith('/auth/') &&
+    typeof window !== 'undefined'
+  ) {
+    window.dispatchEvent(new Event('flowly:notifications-refresh'));
+  }
+  return result;
 }
 
 export const apiPost = <T,>(path: string, body?: unknown) =>

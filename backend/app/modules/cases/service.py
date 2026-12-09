@@ -103,6 +103,21 @@ def create_case(
             descripcion=f"Creó el expediente {codigo} · {nombre}",
             detalles={"definicion": definition.nombre},
         )
+    from app.modules.notifications import service as notifications
+
+    notifications.emit(
+        db,
+        tenant_id=tenant_id,
+        modulo="entidades",
+        categoria="caso_creado",
+        severidad="info",
+        titulo=f"Nuevo expediente: {codigo}",
+        mensaje=f"{nombre} ({definition.nombre})",
+        ruta=f"/cases/{case.id}",
+        entidad_tipo="caso",
+        entidad_id=case.id,
+        actor_nombre=actor.full_name if actor else "",
+    )
     db.commit()
     return repo.get_case(db, tenant_id, case.id) or case
 

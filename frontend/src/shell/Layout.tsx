@@ -5,6 +5,7 @@ import { Icon, type IconName } from '../components/Icon';
 import { FlowlyMark, FlowlyWordmark } from '../components/FlowlyLogo';
 import { HelpChatbot } from '../components/HelpChatbot';
 import { ModuleGuide } from '../components/ModuleGuide';
+import { NotificationBell } from '../components/NotificationBell';
 
 type NavItem = {
   to: string;
@@ -282,6 +283,7 @@ export function Layout() {
               <Icon name="shield-check" size={14} />{' '}
               <span className="pill-text">Entorno seguro</span>
             </span>
+            <NotificationBell />
             <div className="topbar-user-menu" ref={userMenuRef}>
               <button
                 type="button"

@@ -22,6 +22,7 @@ from app.modules.auth.api import router as auth_router
 from app.modules.cases.api import router as cases_router
 from app.modules.dictionaries.api import router as dictionaries_router
 from app.modules.documents.api import router as documents_router
+from app.modules.notifications.api import router as notifications_router
 from app.modules.ocr.api import router as ocr_router
 from app.modules.rbac.api import router as rbac_router
 from app.modules.reports.api import router as reports_router
@@ -46,6 +47,7 @@ api_router.include_router(ocr_router)
 api_router.include_router(tasks_router)
 api_router.include_router(workflows_router)
 api_router.include_router(alerts_router)
+api_router.include_router(notifications_router)
 api_router.include_router(reports_router)
 api_router.include_router(audit_router)
 api_router.include_router(treasury_router)

@@ -191,6 +191,21 @@ def upload(
                 "storage": storage.driver,
             },
         )
+        from app.modules.notifications import service as notifications
+
+        notifications.emit(
+            db,
+            tenant_id=tenant_id,
+            modulo="documentos",
+            categoria="documento_cargado",
+            severidad="info",
+            titulo=f"Documento cargado: {document.nombre}",
+            mensaje=f"Categoría {category.nombre} · archivo {original_name}",
+            ruta=f"/cases/{case_id}",
+            entidad_tipo="documento",
+            entidad_id=document.id,
+            actor_nombre=actor.full_name,
+        )
         db.flush()
         if run_ocr:
             _run_ocr(db, document, actor, apply_expiry=manual is None)
@@ -566,6 +581,21 @@ def replace_file(
                 },
                 "storage": storage.driver,
             },
+        )
+        from app.modules.notifications import service as notifications
+
+        notifications.emit(
+            db,
+            tenant_id=document.tenant_id,
+            modulo="documentos",
+            categoria="documento_cargado",
+            severidad="info",
+            titulo=f"Documento actualizado (v{document.version}): {document.nombre}",
+            mensaje=f"Nueva versión vigente hasta {fecha_vencimiento.isoformat()}",
+            ruta=f"/cases/{document.caso_id}",
+            entidad_tipo="documento",
+            entidad_id=document.id,
+            actor_nombre=actor.full_name,
         )
         db.commit()
     except Exception:

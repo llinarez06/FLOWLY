@@ -50,7 +50,7 @@ jobs:
         run: mypy app
 
       - name: Security audit
-        run: pip-audit --strict || true
+        run: pip-audit --strict
 
       - name: Tests
         env:
@@ -77,5 +77,5 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test:ci
-      - run: npm audit --audit-level=high || true
+      - run: npm audit --audit-level=high
       - run: npm run build

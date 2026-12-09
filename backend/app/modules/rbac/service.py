@@ -11,6 +11,8 @@ Anti-escalation rules (OWASP A01):
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
 from uuid import UUID
@@ -58,12 +60,52 @@ def _granted(perms: Any) -> dict[str, set[str]]:
     return out
 
 
+_ROLE_CACHE_TTL = 30.0
+_role_cache_lock = threading.Lock()
+_role_perms_cache: dict[UUID, tuple[float, dict[str, set[str]]]] = {}
+
+
+def invalidate_role_cache(role_id: UUID | None = None) -> None:
+    """Invalida la caché de permisos al editar o eliminar un rol (PERF-04)."""
+    with _role_cache_lock:
+        if role_id is None:
+            _role_perms_cache.clear()
+        else:
+            _role_perms_cache.pop(role_id, None)
+
+
+def _load_roles_granted(db: Session, role_ids: Sequence[UUID]) -> list[dict[str, set[str]]]:
+    unique_ids = list(dict.fromkeys(role_ids))
+    if not unique_ids:
+        return []
+    now = time.monotonic()
+    hits: dict[UUID, dict[str, set[str]]] = {}
+    missing: list[UUID] = []
+    with _role_cache_lock:
+        for rid in unique_ids:
+            entry = _role_perms_cache.get(rid)
+            if entry is not None and entry[0] > now:
+                hits[rid] = entry[1]
+            else:
+                missing.append(rid)
+    if missing:
+        rows = db.execute(select(Role.id, Role.permissions).where(Role.id.in_(missing))).all()
+        exp = now + _ROLE_CACHE_TTL
+        with _role_cache_lock:
+            for rid, perms in rows:
+                parsed = _granted(perms)
+                _role_perms_cache[rid] = (exp, parsed)
+                hits[rid] = parsed
+    return [hits[rid] for rid in unique_ids if rid in hits]
+
+
 def has_permission(db: Session, role_ids: Sequence[UUID], module: str, action: str) -> bool:
     """Return True if ANY of the user's roles grants ``module.action``."""
     if not role_ids:
         return False
-    stmt = select(Role.permissions).where(Role.id.in_(list(role_ids)))
-    return any(action in _granted(perms).get(module, set()) for (perms,) in db.execute(stmt))
+    return any(
+        action in granted.get(module, set()) for granted in _load_roles_granted(db, role_ids)
+    )
 
 
 def effective_permissions(
@@ -75,8 +117,8 @@ def effective_permissions(
     merged: dict[str, set[str]] = {}
     if not role_ids:
         return merged
-    for (perms,) in db.execute(select(Role.permissions).where(Role.id.in_(list(role_ids)))):
-        for module, actions in _granted(perms).items():
+    for granted in _load_roles_granted(db, role_ids):
+        for module, actions in granted.items():
             merged.setdefault(module, set()).update(actions)
     return merged
 
@@ -210,6 +252,7 @@ __all__ = [
     "ensure_super_admin_role",
     "get_role",
     "has_permission",
+    "invalidate_role_cache",
     "list_roles",
     "resolve_tenant_roles",
     "role_user_counts",

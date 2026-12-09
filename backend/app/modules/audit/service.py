@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from uuid import UUID
@@ -63,8 +63,11 @@ def record(
     detalles: dict[str, Any] | None = None,
 ) -> AuditEvent:
     """Agrega un evento a la cadena del tenant. No hace commit."""
-    # Serializa la escritura por tenant para que la cadena sea lineal.
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"audit:{tenant_id}"})
+    # PERF-01: lock de 64 bits (hashtextextended) evita colisiones entre tenants distintos.
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"audit:{tenant_id}"},
+    )
     prev = db.execute(
         select(AuditEvent.hash)
         .where(AuditEvent.tenant_id == tenant_id)
@@ -175,7 +178,33 @@ def list_events(
     return db.execute(stmt).scalars().all()
 
 
-def case_trail(db: Session, tenant_id: UUID, caso_id: UUID) -> Sequence[AuditEvent]:
+def iter_events(
+    db: Session,
+    tenant_id: UUID,
+    *,
+    caso_id: UUID | None = None,
+    documento_id: UUID | None = None,
+    desde: datetime | None = None,
+    hasta: datetime | None = None,
+    limit: int = 50_000,
+) -> Iterator[AuditEvent]:
+    """Streaming de eventos con yield_per(500) para evitar picos de RAM en CSV (PERF-03)."""
+    stmt = select(AuditEvent).where(AuditEvent.tenant_id == tenant_id)
+    if caso_id is not None:
+        stmt = stmt.where(AuditEvent.caso_id == caso_id)
+    if documento_id is not None:
+        stmt = stmt.where(AuditEvent.documento_id == documento_id)
+    if desde is not None:
+        stmt = stmt.where(AuditEvent.created_at >= desde)
+    if hasta is not None:
+        stmt = stmt.where(AuditEvent.created_at <= hasta)
+    stmt = stmt.order_by(AuditEvent.seq.desc()).limit(limit).execution_options(yield_per=500)
+    yield from db.execute(stmt).scalars()
+
+
+def case_trail(
+    db: Session, tenant_id: UUID, caso_id: UUID, *, limit: int = 500
+) -> Sequence[AuditEvent]:
     """Todo lo ocurrido en el expediente: el caso, sus documentos, tareas y workflows."""
     stmt = (
         select(AuditEvent)
@@ -183,18 +212,22 @@ def case_trail(db: Session, tenant_id: UUID, caso_id: UUID) -> Sequence[AuditEve
             AuditEvent.tenant_id == tenant_id,
             or_(AuditEvent.caso_id == caso_id, AuditEvent.entidad_id == caso_id),
         )
-        .order_by(AuditEvent.seq.asc())
+        .order_by(AuditEvent.seq.desc())
+        .limit(limit)
     )
-    return db.execute(stmt).scalars().all()
+    return list(reversed(db.execute(stmt).scalars().all()))
 
 
-def document_trail(db: Session, tenant_id: UUID, documento_id: UUID) -> Sequence[AuditEvent]:
+def document_trail(
+    db: Session, tenant_id: UUID, documento_id: UUID, *, limit: int = 500
+) -> Sequence[AuditEvent]:
     stmt = (
         select(AuditEvent)
         .where(AuditEvent.tenant_id == tenant_id, AuditEvent.documento_id == documento_id)
-        .order_by(AuditEvent.seq.asc())
+        .order_by(AuditEvent.seq.desc())
+        .limit(limit)
     )
-    return db.execute(stmt).scalars().all()
+    return list(reversed(db.execute(stmt).scalars().all()))
 
 
 REVIEW_ACTIONS = {

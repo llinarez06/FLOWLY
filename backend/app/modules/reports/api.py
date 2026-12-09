@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.core.csv_security import sanitize_csv_cell
 from app.core.deps import CurrentUser, get_db, require_permission
 from app.modules.reports import service
 from app.modules.reports.builder import OPERATORS, field_catalog
@@ -68,16 +70,23 @@ def run(
 
 
 def _csv(result: dict[str, Any], filename: str) -> StreamingResponse:
-    buf = io.StringIO()
-    buf.write("﻿")  # BOM para que Excel abra UTF-8 correctamente
-    writer = csv.writer(buf, delimiter=";")
-    writer.writerow([c["etiqueta"] for c in result["columnas"]])
-    for row in result["filas"]:
-        writer.writerow(["" if v is None else v for v in row])
-    buf.seek(0)
+    def _stream() -> Iterator[str]:
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")
+        buf.write("\ufeff")  # BOM para que Excel abra UTF-8 correctamente
+        writer.writerow([sanitize_csv_cell(c["etiqueta"]) for c in result["columnas"]])
+        yield buf.getvalue()
+        buf.seek(0)
+        buf.truncate(0)
+        for row in result["filas"]:
+            writer.writerow([sanitize_csv_cell(v) for v in row])
+            yield buf.getvalue()
+            buf.seek(0)
+            buf.truncate(0)
+
     safe = "".join(ch for ch in filename if ch.isalnum() or ch in "-_ ").strip() or "reporte"
     return StreamingResponse(
-        iter([buf.getvalue()]),
+        _stream(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{safe}.csv"'},
     )

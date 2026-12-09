@@ -145,10 +145,16 @@ def update_fiscal_config(
 @router.get("/products", response_model=list[ProductRead])
 def list_products(
     empresa_id: UUID | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[Product]:
-    return list(service.list_products(db, current.tenant_id, empresa_id=empresa_id))
+    return list(
+        service.list_products(
+            db, current.tenant_id, empresa_id=empresa_id, limit=limit, offset=offset
+        )
+    )
 
 
 @router.post("/products", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
@@ -198,10 +204,16 @@ def list_movements(
 def list_orders(
     empresa_id: UUID | None = Query(default=None),
     modo: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[TreasuryOrder]:
-    return list(service.list_orders(db, current.tenant_id, empresa_id=empresa_id, modo=modo))
+    return list(
+        service.list_orders(
+            db, current.tenant_id, empresa_id=empresa_id, modo=modo, limit=limit, offset=offset
+        )
+    )
 
 
 @router.post("/orders", response_model=OrderRead, status_code=status.HTTP_201_CREATED)
@@ -230,12 +242,20 @@ def list_invoices(
     empresa_id: UUID | None = Query(default=None),
     modo: str | None = Query(default=None),
     estado_pago: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[FiscalInvoice]:
     return list(
         service.list_invoices(
-            db, current.tenant_id, empresa_id=empresa_id, modo=modo, estado_pago=estado_pago
+            db,
+            current.tenant_id,
+            empresa_id=empresa_id,
+            modo=modo,
+            estado_pago=estado_pago,
+            limit=limit,
+            offset=offset,
         )
     )
 
@@ -245,10 +265,14 @@ def list_invoices(
 def list_payments(
     empresa_id: UUID | None = Query(default=None),
     tipo: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return service.list_payments(db, current.tenant_id, empresa_id=empresa_id, tipo=tipo)
+    return service.list_payments(
+        db, current.tenant_id, empresa_id=empresa_id, tipo=tipo, limit=limit, offset=offset
+    )
 
 
 @router.post("/payments", response_model=PaymentRead, status_code=status.HTTP_201_CREATED)

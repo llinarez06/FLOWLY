@@ -17,12 +17,13 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import set_current_tenant
 from app.core.logging import log
-from app.core.redis import is_revoked, revoke_token
+from app.core.redis import claim_token_revocation, revoke_token
 from app.core.security import (
     decode_token,
     dummy_verify,
@@ -34,6 +35,7 @@ from app.core.security import (
 )
 from app.modules.audit import service as audit
 from app.modules.tenants.service import get_by_slug as get_tenant_by_slug
+from app.modules.tenants.service import get_tenant
 from app.modules.users.models import User
 from app.modules.users.service import get_by_email, get_with_roles
 
@@ -68,16 +70,23 @@ def _audit(db: Session, user: User, accion: str, descripcion: str, **detalles: o
 
 
 def _bump_failed(db: Session, user: User, *, origen: str) -> bool:
-    """Count a failed attempt. Returns True when the account gets locked now."""
-    user.failed_login_attempts += 1
+    """Count a failed attempt atomically (FOR UPDATE). Returns True when locked now."""
+    locked_user = db.execute(
+        select(User)
+        .where(User.id == user.id, User.tenant_id == user.tenant_id)
+        .with_for_update()
+    ).scalar_one()
+    locked_user.failed_login_attempts += 1
     locked_now = False
-    if user.failed_login_attempts >= settings.LOGIN_MAX_ATTEMPTS:
-        user.locked_until = datetime.now(UTC) + timedelta(minutes=settings.LOGIN_LOCKOUT_MINUTES)
-        user.failed_login_attempts = 0
+    if locked_user.failed_login_attempts >= settings.LOGIN_MAX_ATTEMPTS:
+        locked_user.locked_until = datetime.now(UTC) + timedelta(
+            minutes=settings.LOGIN_LOCKOUT_MINUTES
+        )
+        locked_user.failed_login_attempts = 0
         locked_now = True
         _audit(
             db,
-            user,
+            locked_user,
             "auth.cuenta_bloqueada",
             f"Cuenta bloqueada {settings.LOGIN_LOCKOUT_MINUTES} min por intentos fallidos",
             origen=origen,
@@ -85,11 +94,11 @@ def _bump_failed(db: Session, user: User, *, origen: str) -> bool:
     else:
         _audit(
             db,
-            user,
+            locked_user,
             "auth.login_fallido" if origen == "login" else "auth.password_actual_invalido",
             "Intento de autenticación fallido",
             origen=origen,
-            intentos=user.failed_login_attempts,
+            intentos=locked_user.failed_login_attempts,
         )
     db.commit()
     return locked_now
@@ -171,34 +180,40 @@ def refresh(db: Session, *, refresh_token: str) -> tuple[str, str, int, bool]:
         tenant_id = UUID(payload["tid"])
     except ValueError as exc:
         raise AuthError("Sesión inválida") from exc
+    # SEC-02: verificar que el tenant siga activo antes de rotar tokens.
+    tenant = get_tenant(db, tenant_id)
+    if tenant is None or not tenant.active:
+        raise AuthError("Organización inactiva")
+
     set_current_tenant(db, tenant_id)
 
     user = get_with_roles(db, user_id)
     if user is None or not user.active or user.tenant_id != tenant_id:
         raise AuthError("Sesión inválida")
 
-    if is_revoked(payload["jti"]):
-        # Reuso de un refresh ya rotado: posible robo de token. Se invalidan
-        # todas las sesiones del usuario.
-        if payload.get("ver") == user.token_version:
-            user.token_version += 1
+    if payload.get("ver") != user.token_version:
+        raise AuthError("Sesión expirada. Inicie sesión nuevamente.")
+
+    # SEC-05: consumo atómico (SET ... NX EX) para evitar race condition TOCTOU
+    # en rotaciones concurrentes del mismo refresh token.
+    ttl = _ttl(payload)
+    if ttl > 0 and not claim_token_revocation(payload["jti"], ttl):
+        locked_user = db.execute(
+            select(User)
+            .where(User.id == user.id, User.tenant_id == tenant_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+        if locked_user is not None and payload.get("ver") == locked_user.token_version:
+            locked_user.token_version += 1
             _audit(
                 db,
-                user,
+                locked_user,
                 "auth.reuso_refresh_detectado",
                 "Reuso de refresh token detectado: se cerraron todas las sesiones",
             )
             db.commit()
-            log.warning("auth.refresh_reuse_detected", user_id=str(user.id))
+            log.warning("auth.refresh_reuse_detected", user_id=str(locked_user.id))
         raise AuthError("Sesión revocada. Inicie sesión nuevamente.")
-
-    if payload.get("ver") != user.token_version:
-        raise AuthError("Sesión expirada. Inicie sesión nuevamente.")
-
-    # Rotate: revoke the old refresh and issue new pair
-    ttl = _ttl(payload)
-    if ttl > 0:
-        revoke_token(payload["jti"], ttl)
 
     access, new_refresh = _issue_pair(user)
     return access, new_refresh, settings.ACCESS_TOKEN_MINUTES * 60, user.must_change_password

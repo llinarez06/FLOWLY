@@ -10,7 +10,12 @@ driver de almacenamiento:
    ``Content-Type`` que envía el cliente y se exige que la extensión
    coincida con el contenido (un ``.pdf`` que en realidad es un ``.exe``
    se rechaza).
-4. Reglas específicas: PDF con acciones ``/Launch`` se rechaza.
+4. Reglas estructurales (SEC-06):
+   - PDF analizado por bloques (sin cargar 25 MB en RAM) decodificando escapes
+     hexadecimales ``#XX`` y bloqueando ``/Launch``, ``/JavaScript``, ``/JS``,
+     ``/OpenAction``, ``/AA``, ``/SubmitForm`` y ``/EmbeddedFile``.
+   - ZIP/OOXML/ODF verificado contra ZIP bombs (límite de archivos, tamaño
+     descomprimido y ratio de compresión) y macros VBA (``vbaProject.bin``).
 5. Antivirus ClamAV (``clamd`` INSTREAM) si está configurado. Con
    ``ANTIVIRUS_REQUIRED=true`` el sistema falla cerrado si clamd no responde.
 """
@@ -18,8 +23,10 @@ driver de almacenamiento:
 from __future__ import annotations
 
 import hashlib
+import re
 import socket
 import struct
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
@@ -60,6 +67,9 @@ ALLOWED_TYPES: dict[str, tuple[str, str]] = {
     ".xml": ("text", "application/xml"),
 }
 
+_OOXML_EXTS = frozenset({".docx", ".xlsx", ".pptx"})
+_ODF_EXTS = frozenset({".odt", ".ods"})
+
 _SIGNATURES: tuple[tuple[bytes, str], ...] = (
     (b"%PDF-", "pdf"),
     (b"\x89PNG\r\n\x1a\n", "png"),
@@ -72,6 +82,17 @@ _SIGNATURES: tuple[tuple[bytes, str], ...] = (
     (b"\x7fELF", "executable"),
 )
 
+# Tokens PDF activos peligrosos (verificados tras decodificar escapes #XX).
+_PDF_HEX_ESCAPE = re.compile(rb"#([0-9A-Fa-f]{2})")
+_PDF_FORBIDDEN_TOKEN = re.compile(
+    rb"/(?:Launch|JavaScript|JS|OpenAction|AA|SubmitForm|EmbeddedFile)(?=[^A-Za-z0-9_]|$)"
+)
+
+# Límites anti ZIP-bomb para contenedores Office/ODF.
+_ZIP_MAX_ENTRIES = 2_000
+_ZIP_MAX_UNCOMPRESSED = 100 * 1024 * 1024  # 100 MB
+_ZIP_MAX_RATIO = 100.0
+
 
 def detect_kind(head: bytes) -> str:
     """Tipo de archivo según su firma binaria."""
@@ -80,16 +101,76 @@ def detect_kind(head: bytes) -> str:
             return kind
     if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "webp"
-    if head and b"\x00" not in head[:4096]:
+    sample = head[:4096]
+    if sample and b"\x00" not in sample:
         try:
-            head[:4096].decode("utf-8")
+            text = sample.decode("utf-8")
         except UnicodeDecodeError:
-            try:
-                head[:4096].decode("latin-1")
-            except UnicodeDecodeError:  # pragma: no cover - latin-1 decodifica todo
-                return "binary"
-        return "text"
+            return "binary"
+        # Exigir texto mayoritariamente imprimible (evita clasificar binarios arbitrarios).
+        printable = sum(1 for ch in text if ch.isprintable() or ch in "\r\n\t")
+        if printable / max(1, len(text)) >= 0.85:
+            return "text"
     return "binary"
+
+
+def _decode_pdf_escapes(chunk: bytes) -> bytes:
+    if b"#" not in chunk:
+        return chunk
+    return _PDF_HEX_ESCAPE.sub(lambda m: bytes([int(m.group(1), 16)]), chunk)
+
+
+def _inspect_pdf_stream(stream: IO[bytes]) -> None:
+    """Escanea el PDF en bloques con solapamiento para evitar picos de RAM (SEC-06 / PERF-03)."""
+    stream.seek(0)
+    tail = b""
+    while raw := stream.read(64 * 1024):
+        window = _decode_pdf_escapes(tail + raw)
+        match = _PDF_FORBIDDEN_TOKEN.search(window)
+        if match is not None:
+            token = match.group(0).decode("ascii", "replace")
+            raise FileRejectedError(f"PDF con contenido activo no permitido ({token})")
+        tail = raw[-128:]
+    stream.seek(0)
+
+
+def _inspect_zip_office(stream: IO[bytes], extension: str) -> None:
+    """Valida integridad OOXML/ODF, bloquea macros VBA y previene ZIP bombs (SEC-06)."""
+    stream.seek(0)
+    try:
+        with zipfile.ZipFile(stream, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > _ZIP_MAX_ENTRIES:
+                raise FileRejectedError("El archivo comprimido contiene demasiadas entradas")
+            names = set()
+            total_uncompressed = 0
+            for info in infos:
+                lower_name = info.filename.lower()
+                names.add(info.filename)
+                if ".." in info.filename or info.filename.startswith(("/", "\\")):
+                    raise FileRejectedError("Estructura ZIP inválida")
+                if "vbaproject.bin" in lower_name or lower_name.endswith(".vba"):
+                    raise FileRejectedError("No se permiten documentos Office con macros VBA")
+                total_uncompressed += max(0, info.file_size)
+                if total_uncompressed > _ZIP_MAX_UNCOMPRESSED:
+                    raise FileRejectedError("El archivo excede el tamaño seguro descomprimido")
+                if (
+                    info.compress_size > 0
+                    and (info.file_size / info.compress_size) > _ZIP_MAX_RATIO
+                ):
+                    raise FileRejectedError("Ratio de compresión sospechoso (posible ZIP bomb)")
+            if extension in _OOXML_EXTS and "[Content_Types].xml" not in names:
+                raise FileRejectedError(
+                    f"El archivo no tiene estructura Office válida para {extension}"
+                )
+            if extension in _ODF_EXTS and not ({"mimetype", "content.xml"} & names):
+                raise FileRejectedError(
+                    f"El archivo no tiene estructura OpenDocument válida para {extension}"
+                )
+    except zipfile.BadZipFile as exc:
+        raise FileRejectedError(f"Archivo {extension} dañado o ZIP inválido") from exc
+    finally:
+        stream.seek(0)
 
 
 @dataclass(slots=True)
@@ -172,9 +253,9 @@ def inspect_upload(source: BinaryIO, filename: str, *, max_bytes: int) -> Inspec
                 f"El contenido no corresponde a la extensión {extension} (detectado: {kind})"
             )
         if kind == "pdf":
-            spooled.seek(0)
-            if b"/Launch" in spooled.read():
-                raise FileRejectedError("PDF con acciones de ejecución (/Launch) no permitido")
+            _inspect_pdf_stream(spooled)
+        elif kind == "zip":
+            _inspect_zip_office(spooled, extension)
 
         _clamd_scan(spooled)
         spooled.seek(0)

@@ -5,6 +5,10 @@ add-on), revocation falls back gracefully to a thread-safe in-memory TTL store
 instead of raising HTTP 500. Persistent session invalidation on password change,
 reset, deactivation, and refresh reuse is also enforced via ``users.token_version``
 in PostgreSQL.
+
+Atomic claim (``claim_token_revocation``) uses Redis ``SET ... NX EX`` (and a
+mutex-protected check-and-set in memory) to prevent TOCTOU refresh-token races
+(SEC-05).
 """
 
 from __future__ import annotations
@@ -55,6 +59,18 @@ def _mem_revoke(jti: str, ttl_seconds: int) -> None:
         _mem_revoked[jti] = now + max(1, ttl_seconds)
 
 
+def _mem_claim_revocation(jti: str, ttl_seconds: int) -> bool:
+    """Atomically mark ``jti`` as revoked. Returns False if it was already revoked."""
+    now = time.monotonic()
+    with _mem_lock:
+        _mem_prune(now)
+        exp = _mem_revoked.get(jti)
+        if exp is not None and exp > now:
+            return False
+        _mem_revoked[jti] = now + max(1, ttl_seconds)
+        return True
+
+
 def _mem_is_revoked(jti: str) -> bool:
     now = time.monotonic()
     with _mem_lock:
@@ -93,6 +109,25 @@ def revoke_token(jti: str, ttl_seconds: int) -> None:
         except (RedisError, ValueError, OSError) as exc:
             _mark_redis_unavailable(exc)
     _mem_revoke(jti, ttl_seconds)
+
+
+def claim_token_revocation(jti: str, ttl_seconds: int) -> bool:
+    """Atomically revoke a single-use token (e.g. refresh rotation).
+
+    Returns ``True`` if this caller won the atomic claim, or ``False`` if the
+    token had already been revoked (indicating replay/reuse).
+    """
+    ttl = max(1, ttl_seconds)
+    if _mem_is_revoked(jti):
+        return False
+    client = _try_redis()
+    if client is not None:
+        try:
+            claimed = client.set(f"revoked:{jti}", "1", ex=ttl, nx=True)
+            return bool(claimed)
+        except (RedisError, ValueError, OSError) as exc:
+            _mark_redis_unavailable(exc)
+    return _mem_claim_revocation(jti, ttl)
 
 
 def is_revoked(jti: str) -> bool:

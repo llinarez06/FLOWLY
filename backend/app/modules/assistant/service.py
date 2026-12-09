@@ -193,7 +193,30 @@ def _resolve_route_context(current_path: str | None) -> tuple[str | None, list[s
     for prefix, info in ROUTE_CONTEXT.items():
         if clean == prefix or clean.startswith(f"{prefix}/"):
             return info
-    return clean, DEFAULT_SUGGESTIONS
+    # SEC-08: nunca interpolar rutas arbitrarias del cliente en system_instruction.
+    return None, DEFAULT_SUGGESTIONS
+
+
+def _sanitize_user_name(user_name: str | None) -> str | None:
+    if not user_name:
+        return None
+    cleaned = " ".join(ch for ch in user_name if ch.isprintable() and ch not in "\r\n\t")
+    cleaned = " ".join(cleaned.split())[:80].strip()
+    return cleaned or None
+
+
+_http_client: httpx.Client | None = None
+
+
+def _get_http_client() -> httpx.Client:
+    """Cliente HTTP compartido con connection pooling para llamadas a Gemini (PERF-02)."""
+    global _http_client
+    if _http_client is None or _http_client.is_closed:
+        _http_client = httpx.Client(
+            timeout=float(settings.GEMINI_TIMEOUT_SECONDS),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _http_client
 
 
 def _extract_reply_text(data: dict[str, Any]) -> str:
@@ -241,11 +264,12 @@ def ask_assistant(
         )
 
     route_label, suggestions = _resolve_route_context(current_path)
+    safe_user = _sanitize_user_name(user_name)
     context_lines = [SYSTEM_PROMPT]
     if route_label:
         context_lines.append(f"\nPantalla actual del usuario: {route_label}")
-    if user_name:
-        context_lines.append(f"Nombre del usuario autenticado: {user_name}")
+    if safe_user:
+        context_lines.append(f"Nombre del usuario autenticado: {safe_user}")
     system_text = "\n".join(context_lines)
 
     contents: list[dict[str, Any]] = []
@@ -269,12 +293,12 @@ def ask_assistant(
 
     url = f"{GEMINI_API_BASE}/{model}:generateContent"
     try:
-        with httpx.Client(timeout=float(settings.GEMINI_TIMEOUT_SECONDS)) as client:
-            resp = client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-            )
+        client = _get_http_client()
+        resp = client.post(
+            url,
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=payload,
+        )
     except httpx.TimeoutException as exc:
         log.warning("assistant.gemini_timeout", model=model, error=str(exc))
         raise HTTPException(

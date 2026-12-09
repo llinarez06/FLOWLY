@@ -7,6 +7,7 @@ module routers under /api/v1.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -18,23 +19,42 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import text
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from app.api.router import api_router
 from app.core.config import settings
+from app.core.database import engine
 from app.core.exceptions import register_exception_handlers, unhandled_problem
 from app.core.logging import configure_logging, log
 from app.core.rate_limit import limiter
 from app.core.request_context import RequestInfo, set_request_info
 
+# SEC-13: solo aceptar X-Request-ID seguro para prevenir log/header injection.
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+# SEC-09: CSP estricta para la SPA servida todo-en-uno (equivalente a frontend/nginx.conf).
+_SPA_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; frame-src 'self' blob:; font-src 'self' data:; "
+    "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; "
+    "base-uri 'self'; form-action 'self'"
+)
+_API_CSP = "default-src 'none'; frame-ancestors 'none'"
+
+# PERF-04: resultado cacheado al arranque (evita leer alembic.ini en cada /health).
+_migrations_pending: bool = False
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    global _migrations_pending
     configure_logging()
     log.info("app.starting", env=settings.APP_ENV)
     pending = _pending_migrations()
+    _migrations_pending = pending is not None
     if pending:
         log.error(
             "app.migrations_pending",
@@ -50,10 +70,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
-    """Assigns a request_id, binds it to structlog context and echoes it back."""
+    """Assigns a validated request_id, binds it to structlog context and echoes it back."""
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
-        rid = (request.headers.get("X-Request-ID") or uuid4().hex)[:64]
+        raw_rid = (request.headers.get("X-Request-ID") or "").strip()
+        rid = raw_rid if _REQUEST_ID_RE.match(raw_rid) else uuid4().hex
         request.state.request_id = rid
         bind_contextvars(request_id=rid)
         set_request_info(
@@ -99,9 +120,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         else:
             response.headers["Cache-Control"] = response.headers.get("Cache-Control", "no-store")
         if request.url.path.startswith("/api/"):
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'none'; frame-ancestors 'none'"
-            )
+            response.headers["Content-Security-Policy"] = _API_CSP
+        elif not request.url.path.startswith("/assets/"):
+            response.headers["Content-Security-Policy"] = _SPA_CSP
         return response
 
 
@@ -130,8 +151,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
 )
 
 register_exception_handlers(app)
@@ -143,13 +164,9 @@ app.include_router(api_router, prefix="/api/v1")
 def _pending_migrations() -> str | None:
     """Revisión head del código si la base está atrasada; None si está al día."""
     try:
-        from pathlib import Path
-
         from alembic.config import Config
         from alembic.runtime.migration import MigrationContext
         from alembic.script import ScriptDirectory
-
-        from app.core.database import engine
 
         ini = Path(__file__).resolve().parent.parent / "alembic.ini"
         cfg = Config(str(ini))
@@ -163,14 +180,23 @@ def _pending_migrations() -> str | None:
         return None
 
 
+@app.get("/health/live", tags=["_infra"])
+def health_live() -> dict[str, str]:
+    """Liveness probe ultraligero (sin consultas a BD ni disco)."""
+    return {"status": "ok"}
+
+
 @app.get("/health", tags=["_infra"])
 def health() -> dict[str, str]:
-    pending = _pending_migrations()
-    if pending:
-        return {
-            "status": "degraded",
-            "detail": f"Migraciones pendientes: ejecute «alembic upgrade head» (head={pending})",
-        }
+    """Readiness probe sin exposición de versiones internas ni comandos (SEC-12 / PERF-04)."""
+    if _migrations_pending:
+        return {"status": "degraded"}
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        log.warning("health.db_check_failed", error=str(exc))
+        return {"status": "degraded"}
     return {"status": "ok"}
 
 

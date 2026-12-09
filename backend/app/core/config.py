@@ -55,14 +55,15 @@ class Settings(BaseSettings):
     # Tenant cuyos super_admin administran la plataforma (alta de otros tenants).
     # Vacío = SEED_TENANT_SLUG.
     PLATFORM_TENANT_SLUG: str = ""
-    # Documentación interactiva (/docs, /redoc). Siempre apagada en producción.
-    API_DOCS_ENABLED: bool = True
+    # Documentación interactiva (/docs, /redoc). Desactivada por defecto (fail-closed).
+    API_DOCS_ENABLED: bool = False
 
     # --- Rate limiting (Redis + slowapi; memory storage en dev) ---
     RATE_LIMIT_STORAGE_URI: str = "memory://"
     LOGIN_RATE_LIMIT: str = "10/minute"
     REFRESH_RATE_LIMIT: str = "60/minute"
     PASSWORD_CHANGE_RATE_LIMIT: str = "10/minute"
+    OCR_RATE_LIMIT: str = "10/minute"
 
     # --- Storage documental ---
     # localfs (dev/on-premise con disco cifrado) | s3 (AWS S3, MinIO, Ceph)
@@ -101,18 +102,20 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: int = 30
 
-    # --- Seed inicial ---
+    # --- Seed inicial (sin contraseña hardcodeada; definir explícitamente por entorno) ---
     SEED_TENANT_SLUG: str = "demo"
     SEED_TENANT_NAME: str = "Flowly Plataforma"
     SEED_ADMIN_EMAIL: str = "admin@flowly.app"
-    SEED_ADMIN_PASSWORD: str = "Adm1n#K9!vX2pQ"
+    SEED_ADMIN_PASSWORD: str = ""
 
     @field_validator("SECRET_KEY")
     @classmethod
     def _no_default_secret_in_prod(cls, v: str, info) -> str:  # type: ignore[no-untyped-def]
-        env = (info.data or {}).get("APP_ENV", "development")
-        if env == "production" and "CHANGE_ME" in v:
-            raise ValueError("SECRET_KEY must be a real value in production")
+        env = str((info.data or {}).get("APP_ENV", "development")).strip().lower()
+        if env in {"production", "prod"}:
+            lower = v.lower()
+            if "change_me" in lower or "not-for-production" in lower or len(set(v)) < 10:
+                raise ValueError("SECRET_KEY debe ser una clave criptográfica fuerte en producción")
         return v
 
     @field_validator("JWT_ALGORITHM")
@@ -124,8 +127,14 @@ class Settings(BaseSettings):
         return v
 
     @property
+    def is_production(self) -> bool:
+        return self.APP_ENV.strip().lower() in {"production", "prod"}
+
+    @property
     def cors_origins(self) -> list[str]:
-        return [o.strip() for o in self.APP_CORS_ORIGINS.split(",") if o.strip()]
+        origins = [o.strip() for o in self.APP_CORS_ORIGINS.split(",") if o.strip()]
+        # Con allow_credentials=True nunca se permite wildcard '*'.
+        return [o for o in origins if o != "*"]
 
     @property
     def platform_tenant_slug(self) -> str:
@@ -133,7 +142,7 @@ class Settings(BaseSettings):
 
     @property
     def docs_enabled(self) -> bool:
-        return self.API_DOCS_ENABLED and self.APP_ENV != "production"
+        return self.API_DOCS_ENABLED and not self.is_production
 
 
 @lru_cache

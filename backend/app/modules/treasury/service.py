@@ -923,7 +923,12 @@ def update_fiscal_config(
 
 # --- Inventario --------------------------------------------------------------
 def list_products(
-    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> Sequence[Product]:
     company = ensure_defaults(db, tenant_id, empresa_id)
     db.commit()
@@ -932,6 +937,8 @@ def list_products(
             select(Product)
             .where(Product.tenant_id == tenant_id, Product.empresa_id == company.id)
             .order_by(Product.sku)
+            .offset(offset)
+            .limit(limit)
         )
         .scalars()
         .all()
@@ -1203,6 +1210,8 @@ def list_orders(
     *,
     empresa_id: UUID | None = None,
     modo: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> Sequence[TreasuryOrder]:
     company = ensure_defaults(db, tenant_id, empresa_id)
     db.commit()
@@ -1211,7 +1220,11 @@ def list_orders(
     )
     if modo:
         stmt = stmt.where(TreasuryOrder.modo == modo)
-    return db.execute(stmt.order_by(TreasuryOrder.created_at.desc())).scalars().all()
+    return (
+        db.execute(stmt.order_by(TreasuryOrder.created_at.desc()).offset(offset).limit(limit))
+        .scalars()
+        .all()
+    )
 
 
 def create_order(
@@ -1798,6 +1811,8 @@ def list_invoices(
     empresa_id: UUID | None = None,
     modo: str | None = None,
     estado_pago: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> Sequence[FiscalInvoice]:
     company = ensure_defaults(db, tenant_id, empresa_id)
     db.commit()
@@ -1808,7 +1823,11 @@ def list_invoices(
         stmt = stmt.where(FiscalInvoice.modo == modo)
     if estado_pago:
         stmt = stmt.where(FiscalInvoice.estado_pago == estado_pago)
-    return db.execute(stmt.order_by(FiscalInvoice.created_at.desc())).scalars().all()
+    return (
+        db.execute(stmt.order_by(FiscalInvoice.created_at.desc()).offset(offset).limit(limit))
+        .scalars()
+        .all()
+    )
 
 
 # --- Pagos a proveedores y cobros a clientes ---------------------------------
@@ -1996,6 +2015,8 @@ def list_payments(
     *,
     empresa_id: UUID | None = None,
     tipo: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     company = ensure_defaults(db, tenant_id, empresa_id)
     db.commit()
@@ -2004,7 +2025,9 @@ def list_payments(
     )
     if tipo:
         stmt = stmt.where(PaymentRecord.tipo == tipo)
-    rows = db.execute(stmt.order_by(PaymentRecord.created_at.desc())).scalars()
+    rows = db.execute(
+        stmt.order_by(PaymentRecord.created_at.desc()).offset(offset).limit(limit)
+    ).scalars()
     return [_serialize_payment(p) for p in rows]
 
 

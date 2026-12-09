@@ -7,12 +7,13 @@ from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.deps import CurrentUser, get_db, require_permission
+from app.core.rate_limit import limiter
 from app.modules.documents import service
 from app.modules.documents.models import Document, DocumentVersion
 from app.modules.documents.schemas import (
@@ -22,6 +23,9 @@ from app.modules.documents.schemas import (
     ExpiryUpdate,
     OcrRequest,
 )
+
+# SEC-06: solo tipos estrictamente seguros se entregan con Content-Disposition: inline.
+_SAFE_INLINE_MIMES = frozenset({"application/pdf", "image/png", "image/jpeg", "image/webp"})
 
 router = APIRouter(tags=["documents"])
 
@@ -137,11 +141,12 @@ def preview_document(
     document = service.get_document_or_404(db, current.tenant_id, document_id)
     file_name, mime = document.file_name, document.mime_type
     chunks = service.open_preview(db, document, current)
+    disposition = "inline" if mime in _SAFE_INLINE_MIMES else "attachment"
     return StreamingResponse(
         chunks,
         media_type=mime,
         headers={
-            "Content-Disposition": f"inline; filename*=UTF-8''{quote(file_name)}",
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(file_name)}",
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
         },
@@ -194,7 +199,9 @@ def download_document_version(
 
 
 @router.post("/documents/{document_id}/ocr", response_model=DocumentRead)
+@limiter.limit(settings.OCR_RATE_LIMIT)
 def run_document_ocr(
+    request: Request,
     document_id: UUID,
     payload: OcrRequest | None = None,
     current: CurrentUser = Depends(require_permission("documentos", "editar")),

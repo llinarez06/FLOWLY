@@ -58,7 +58,7 @@ def get_current_user(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
+            detail="Token inválido",
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
@@ -76,6 +76,17 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido"
         ) from exc
+
+    # SEC-02: verificar que la organización (tenant) siga activa en cada petición.
+    from app.modules.tenants.service import get_tenant
+
+    tenant = get_tenant(db, tenant_id)
+    if tenant is None or not tenant.active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Organización inactiva",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     # Bind tenant BEFORE any query so RLS applies
     set_current_tenant(db, tenant_id)

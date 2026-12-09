@@ -369,6 +369,11 @@ def _condition(q: _Query, filtro: dict[str, Any]) -> ColumnElement[bool]:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST, detail="Indique un número de días"
             ) from exc
+        if n < 0 or n > 3650:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                detail="El rango de días debe estar entre 0 y 3650",
+            )
         d = cast(expr, Date)
         if op == "last_days":
             return and_(d >= q.today - timedelta(days=n), d <= q.today)

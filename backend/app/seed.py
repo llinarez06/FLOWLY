@@ -424,6 +424,12 @@ def _seed_demo_workflow(db: Session, tenant_id: UUID, admin_role_id: UUID) -> No
 
 def run() -> None:
     configure_logging()
+    if settings.is_production:
+        raise RuntimeError("El seed demo está bloqueado en producción (APP_ENV=production).")
+    if not settings.SEED_ADMIN_PASSWORD.strip():
+        raise RuntimeError(
+            "Defina SEED_ADMIN_PASSWORD en el entorno (.env) antes de ejecutar app.seed."
+        )
     with session_scope() as db:
         tenant = get_by_slug(db, settings.SEED_TENANT_SLUG)
         if tenant is None:

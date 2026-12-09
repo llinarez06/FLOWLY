@@ -20,9 +20,17 @@ def expiring(
     dias: int = Query(default=30, ge=1, le=3650),
     incluir_vencidos: bool = True,
     caso_id: UUID | None = None,
+    limit: int = Query(default=500, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("alertas", "leer")),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return service.expiring(
-        db, current.tenant_id, dias=dias, incluir_vencidos=incluir_vencidos, caso_id=caso_id
+        db,
+        current.tenant_id,
+        dias=dias,
+        incluir_vencidos=incluir_vencidos,
+        caso_id=caso_id,
+        limit=limit,
+        offset=offset,
     )

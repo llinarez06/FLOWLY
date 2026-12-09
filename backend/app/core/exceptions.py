@@ -59,13 +59,9 @@ def unhandled_problem(request: Request, exc: BaseException) -> JSONResponse:
         return _problem(
             request,
             status.HTTP_503_SERVICE_UNAVAILABLE,
-            "schema-outdated",
-            title="Base de datos sin migrar",
-            detail=(
-                "La base de datos no tiene las migraciones al día. "
-                "Ejecute «alembic upgrade head» (en Docker: "
-                "docker compose exec backend alembic upgrade head) y reintente."
-            ),
+            "service-unavailable",
+            title="Servicio temporalmente no disponible",
+            detail="El servicio está en mantenimiento. Intente nuevamente en unos minutos.",
         )
     return _problem(
         request,

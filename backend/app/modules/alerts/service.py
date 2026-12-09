@@ -33,6 +33,8 @@ def expiring(
     incluir_vencidos: bool = True,
     caso_id: UUID | None = None,
     today: date | None = None,
+    limit: int = 500,
+    offset: int = 0,
 ) -> dict[str, Any]:
     ref = today or date.today()
     limit_date = ref + timedelta(days=dias)
@@ -52,6 +54,8 @@ def expiring(
         )
         .options(joinedload(Document.caso), joinedload(Document.categoria))
         .order_by(Document.fecha_vencimiento.asc())
+        .offset(offset)
+        .limit(limit)
     )
     if not incluir_vencidos:
         stmt = stmt.where(Document.fecha_vencimiento >= ref)

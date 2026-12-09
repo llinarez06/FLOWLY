@@ -117,6 +117,7 @@ def update_role(
         descripcion=f"Actualizó el rol «{role.name}»",
     )
     db.commit()
+    service.invalidate_role_cache(role.id)
     db.refresh(role)
     counts = service.role_user_counts(db, current.tenant_id)
     return _serialize_role(role, counts.get(role.id, 0))
@@ -150,6 +151,7 @@ def set_role_permissions(
         detalles={"modulos": sorted(payload.modulos.keys())},
     )
     db.commit()
+    service.invalidate_role_cache(role.id)
     db.refresh(role)
     counts = service.role_user_counts(db, current.tenant_id)
     return _serialize_role(role, counts.get(role.id, 0))
@@ -189,6 +191,7 @@ def delete_role(
         descripcion=f"Eliminó el rol «{role_name}»",
     )
     db.commit()
+    service.invalidate_role_cache(role_id)
 
 
 @router.post("/users/{user_id}/roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -198,15 +201,24 @@ def assign_role(
     current: CurrentUser = Depends(require_permission("rbac", "asignar")),
     db: Session = Depends(get_db),
 ) -> None:
-    from app.modules.users.service import get_user
+    from app.modules.users.service import get_with_roles
 
     role = repo.get_role(db, role_id)
     if role is None or role.tenant_id != current.tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Rol no encontrado")
-    target_user = get_user(db, current.tenant_id, user_id)
-    if target_user is None:
+    target_user = get_with_roles(db, user_id)
+    if target_user is None or target_user.tenant_id != current.tenant_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Usuario no encontrado")
+    # SEC-10: un usuario no super_admin nunca puede alterar roles de un super_admin.
+    target_is_super = any(r.is_system and r.name == "super_admin" for r in target_user.roles)
+    if target_is_super and not current.is_super_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo un super_admin puede modificar los roles de otro super_admin",
+        )
     service.assert_can_assign_roles(db, current, [role])
+    if any(r.id == role_id for r in target_user.roles):
+        return
     repo.assign_role_to_user(db, user_id, role_id)
     audit.record_by(
         db,
@@ -217,3 +229,4 @@ def assign_role(
         descripcion=f"Asignó el rol «{role.name}» a {target_user.email}",
     )
     db.commit()
+    service.invalidate_role_cache(role_id)

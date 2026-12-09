@@ -6,9 +6,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# tesseract-ocr-spa: OCR local de cédula/RIF (los documentos no salen del servidor)
+# Solo dependencias de ejecución (sin build-essential ni curl en runtime: SEC-11).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential libpq-dev curl tesseract-ocr tesseract-ocr-spa \
+    libpq5 tesseract-ocr tesseract-ocr-spa \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash gdd \
@@ -18,10 +18,27 @@ RUN useradd --create-home --shell /bin/bash gdd \
 WORKDIR /app
 
 # ---------------------------------------------------------------------------
+# Builder stage: compila wheels con build-essential / libpq-dev (no pasa a runtime).
+# ---------------------------------------------------------------------------
+FROM base AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY pyproject.toml ./
+COPY app ./app
+RUN pip install --upgrade pip && pip wheel --no-cache-dir --wheel-dir /wheels .
+
+# ---------------------------------------------------------------------------
 # Development target: code is bind-mounted by docker-compose, dependencies
 # (including dev tools) are installed here.
 # ---------------------------------------------------------------------------
 FROM base AS dev
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential libpq-dev curl \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml ./
 COPY app ./app
@@ -34,19 +51,17 @@ USER gdd
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-    CMD curl -fsS http://localhost:8000/health || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)" || exit 1
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # ---------------------------------------------------------------------------
-# Production target: no dev dependencies, no bind mounts, migrations + seed
-# run through the entrypoint on startup.
+# Production target: imagen mínima sin compiladores ni herramientas de red.
 # ---------------------------------------------------------------------------
 FROM base AS runtime
 
-COPY pyproject.toml ./
-COPY app ./app
-RUN pip install --upgrade pip && pip install .
+COPY --from=builder /wheels /wheels
+RUN pip install --no-cache-dir /wheels/*.whl && rm -rf /wheels
 
 COPY alembic.ini ./
 COPY alembic ./alembic
@@ -57,6 +72,6 @@ USER gdd
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=5 \
-    CMD curl -fsS http://localhost:8000/health || exit 1
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)" || exit 1
 
 CMD ["./docker-entrypoint.sh"]

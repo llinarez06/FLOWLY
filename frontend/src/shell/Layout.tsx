@@ -4,6 +4,7 @@ import { can, useAuth } from '../core/auth';
 import { Icon, type IconName } from '../components/Icon';
 import { FlowlyMark, FlowlyWordmark } from '../components/FlowlyLogo';
 import { HelpChatbot } from '../components/HelpChatbot';
+import { ModuleGuide } from '../components/ModuleGuide';
 
 type NavItem = {
   to: string;
@@ -321,6 +322,7 @@ export function Layout() {
           </div>
         </header>
         <div className="content">
+          <ModuleGuide />
           <Outlet />
         </div>
       </main>

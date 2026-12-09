@@ -76,24 +76,15 @@ describe('WorkflowsPage helpers', () => {
 });
 
 describe('WorkflowsPage UI', () => {
-  it('muestra la guía Cómo funciona, permite ocultarla y conecta pasos nuevos automáticamente', async () => {
+  it('conecta pasos nuevos automáticamente y advierte si un paso queda desconectado', async () => {
     render(
       <MemoryRouter>
         <WorkflowsPage />
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('¿Cómo funciona este módulo?')).toBeInTheDocument();
-    expect(screen.getByText('1. Defina el flujo y el inicio')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Ocultar guía/i }));
-    expect(screen.queryByText('1. Defina el flujo y el inicio')).toBeNull();
-    expect(window.localStorage.getItem('flowly.workflows.guide')).toBe('0');
-
-    fireEvent.click(screen.getByRole('button', { name: /Ver cómo funciona/i }));
-    expect(screen.getByText('1. Defina el flujo y el inicio')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Agregar paso/i }));
+    const addBtn = await screen.findByRole('button', { name: /Agregar paso/i });
+    fireEvent.click(addBtn);
     expect(screen.getByDisplayValue('Paso 2')).toBeInTheDocument();
     expect(screen.queryByText(/Paso sin conexión desde el inicio/)).toBeNull();
 

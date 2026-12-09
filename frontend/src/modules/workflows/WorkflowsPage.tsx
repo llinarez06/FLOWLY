@@ -13,7 +13,7 @@ import {
   type WorkflowStep,
 } from '../../core/ops';
 import { formatDateTime, type CaseDefinition } from '../../core/taxonomy';
-import { Icon, type IconName } from '../../components/Icon';
+import { Icon } from '../../components/Icon';
 import { FlowPreview } from '../../components/ops/FlowPreview';
 
 type Draft = {
@@ -27,30 +27,6 @@ type Draft = {
 };
 
 const FIN = '__fin__';
-const GUIDE_KEY = 'flowly.workflows.guide';
-
-const GUIDE_STEPS: { icon: IconName; title: string; body: string }[] = [
-  {
-    icon: 'sliders-horizontal',
-    title: '1. Defina el flujo y el inicio',
-    body: 'Asigne un nombre, elija a qué tipo de expediente aplica y seleccione el paso inicial del proceso.',
-  },
-  {
-    icon: 'user-check',
-    title: '2. Asigne responsables y SLA',
-    body: 'En cada paso indique si la tarea va a la cola de un rol, a un usuario o a quien inicia, con su plazo en horas.',
-  },
-  {
-    icon: 'arrow-left-right',
-    title: '3. Conecte las acciones entre pasos',
-    body: 'En «Acciones disponibles» defina si cada botón lleva a otro paso (→ Paso 2) o termina (→ Fin del proceso). Todo paso debe recibir al menos una flecha.',
-  },
-  {
-    icon: 'play',
-    title: '4. Guarde e inicie en expedientes',
-    body: 'Al guardar se genera una nueva versión sin alterar procesos en curso. Los flujos activos se inician desde un caso y llegan a Tareas y bandeja.',
-  },
-];
 
 export function appendConnectedStep(pasos: WorkflowStep[]): WorkflowStep[] {
   const taken = new Set(pasos.map((p) => p.key));
@@ -163,26 +139,6 @@ export function WorkflowsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [showGuide, setShowGuide] = useState(() => {
-    if (typeof window === 'undefined') return true;
-    try {
-      return window.localStorage.getItem(GUIDE_KEY) !== '0';
-    } catch {
-      return true;
-    }
-  });
-
-  function toggleGuide() {
-    setShowGuide((open) => {
-      const next = !open;
-      try {
-        window.localStorage.setItem(GUIDE_KEY, next ? '1' : '0');
-      } catch {
-        // almacenamiento no disponible
-      }
-      return next;
-    });
-  }
 
   const load = useCallback(async () => {
     try {
@@ -409,55 +365,6 @@ export function WorkflowsPage() {
         </div>
       ) : (
         <>
-          <section className={`card wf-guide${showGuide ? '' : ' compact'}`} aria-label="Cómo funciona">
-            <div className="wf-guide-head">
-              <div className="wf-guide-title">
-                <span className="icon-chip tone-total">
-                  <Icon name="workflow" size={16} />
-                </span>
-                <div>
-                  <h3>¿Cómo funciona este módulo?</h3>
-                  <p className="card-sub">
-                    Guía rápida para diseñar, conectar y activar un workflow sin pasos sueltos.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="ghost btn-inline"
-                onClick={toggleGuide}
-                aria-expanded={showGuide}
-              >
-                {showGuide ? 'Ocultar guía' : 'Ver cómo funciona'}
-                <Icon name={showGuide ? 'chevron-up' : 'chevron-down'} size={15} />
-              </button>
-            </div>
-            {showGuide && (
-              <>
-                <ol className="wf-guide-grid">
-                  {GUIDE_STEPS.map((g) => (
-                    <li key={g.title} className="wf-guide-step">
-                      <span className="wf-guide-ico">
-                        <Icon name={g.icon} size={15} />
-                      </span>
-                      <strong>{g.title}</strong>
-                      <p>{g.body}</p>
-                    </li>
-                  ))}
-                </ol>
-                <p className="wf-guide-tip">
-                  <Icon name="sparkles" size={14} />
-                  <span>
-                    <strong>Consejo:</strong> al pulsar <strong>+ Agregar paso</strong>, la acción
-                    principal del paso anterior se enlaza automáticamente con el nuevo paso. Puede
-                    comprobar todas las flechas en <strong>Vista del proceso</strong> antes de
-                    guardar.
-                  </span>
-                </p>
-              </>
-            )}
-          </section>
-
           <div className="split">
           <aside className="card definition-list">
             <h3 className="block-title">Workflows del tenant</h3>

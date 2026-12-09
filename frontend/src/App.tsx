@@ -65,8 +65,8 @@ function BootScreen() {
 
 function ModuleFallback() {
   return (
-    <div style={{ display: 'grid', placeItems: 'center', padding: '3rem' }}>
-      <Icon name="loader" size={24} className="spin" />
+    <div style={{ display: 'grid', placeItems: 'center', padding: '3rem', color: 'var(--accent)' }}>
+      <Icon name="loader" size={24} />
     </div>
   );
 }

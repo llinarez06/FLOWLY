@@ -451,14 +451,23 @@ const PATHS: Record<IconName, ReactNode> = {
 export function Icon({
   name,
   size = '1em',
+  className,
+  style,
   ...rest
 }: { name: IconName; size?: string | number } & SVGProps<SVGSVGElement>) {
+  const classes = Array.from(
+    new Set(
+      ['ico', name === 'loader' ? 'spin' : '', ...(className ? className.split(/\s+/) : [])].filter(
+        Boolean,
+      ),
+    ),
+  ).join(' ');
   return (
     <svg
-      className={name === 'loader' ? 'ico spin' : 'ico'}
+      className={classes}
       viewBox="0 0 24 24"
       aria-hidden="true"
-      style={{ fontSize: size }}
+      style={{ fontSize: size, ...style }}
       {...rest}
     >
       {PATHS[name]}

@@ -226,7 +226,7 @@ export function NotificationBell() {
         aria-expanded={open}
         title="Notificaciones"
       >
-        <Icon name="bell" size={17} />
+        <Icon name="bell" size={20} />
         {unreadTotal > 0 && (
           <span className="notif-badge">{unreadTotal > 99 ? '99+' : unreadTotal}</span>
         )}

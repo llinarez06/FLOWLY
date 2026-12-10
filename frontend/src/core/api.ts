@@ -11,12 +11,26 @@ const BASE_URL =
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.PROD ? '/api/v1' : 'http://localhost:8000/api/v1');
 
+function fallbackErrorMessage(status: number): string {
+  if (status === 413) return 'El archivo es demasiado grande para procesarlo.';
+  if (status === 429) return 'Demasiadas solicitudes seguidas. Espera un momento e intenta de nuevo.';
+  if (status === 502 || status === 503) {
+    return 'El servicio está temporalmente no disponible. Intenta nuevamente en unos segundos.';
+  }
+  if (status === 504) return 'La operación tardó demasiado en responder. Intenta con un archivo más pequeño.';
+  return status ? `Error del servidor (HTTP ${status})` : 'Error de comunicación con el servidor';
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
     public problem: Record<string, unknown>,
   ) {
-    super(String(problem.detail ?? problem.title ?? 'API error'));
+    super(
+      String(
+        problem.detail ?? problem.title ?? problem.error ?? fallbackErrorMessage(status),
+      ),
+    );
     this.name = 'ApiError';
   }
 }

@@ -15,9 +15,8 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -135,12 +134,25 @@ app = FastAPI(
     redoc_url="/redoc" if settings.docs_enabled else None,
 )
 
-# Rate limiter wiring (slowapi)
+# Rate limiter wiring (slowapi) con respuesta RFC-7807 en español.
 app.state.limiter = limiter
-app.add_exception_handler(
-    RateLimitExceeded,
-    _rate_limit_exceeded_handler,  # type: ignore[arg-type]
-)
+
+
+@app.exception_handler(RateLimitExceeded)
+async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={
+            "type": "https://gdd/errors/rate-limit",
+            "title": "Límite de solicitudes excedido",
+            "status": 429,
+            "detail": (
+                "Has realizado demasiadas solicitudes seguidas. "
+                "Espera un momento e intenta de nuevo."
+            ),
+            "instance": getattr(request.state, "request_id", ""),
+        },
+    )
 
 # El último en agregarse es el más externo: CORS envuelve a todos, y
 # ErrorBoundary (el más interno) garantiza que hasta un 500 lleve CORS.

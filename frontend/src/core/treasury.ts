@@ -85,6 +85,22 @@ export type FiscalConfig = {
   campos_dinamicos: DynamicInvoiceField[];
 };
 
+export type TaxCondition = 'exento' | 'gravable';
+
+export type Warehouse = {
+  id: string;
+  empresa_id: string;
+  empresa_nombre: string;
+  codigo: string;
+  nombre: string;
+  ubicacion: string;
+  descripcion: string | null;
+  activo: boolean;
+  productos_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Product = {
   id: string;
   sku: string;
@@ -92,10 +108,15 @@ export type Product = {
   descripcion: string | null;
   categoria: string;
   unidad: string;
+  almacen_id: string | null;
+  almacen_nombre: string | null;
+  almacen_ubicacion: string | null;
   stock_actual: string;
   stock_minimo: string;
   costo_unitario: string;
   precio_venta: string;
+  condicion_fiscal: TaxCondition;
+  porcentaje_retencion: string;
   aplica_iva: boolean;
   activo: boolean;
   created_at: string;

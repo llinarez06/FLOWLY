@@ -26,6 +26,7 @@ import {
   type TreasuryMode,
   type TreasuryOrder,
   type TreasurySummary,
+  type Warehouse,
 } from '../../core/treasury';
 import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
@@ -83,13 +84,28 @@ export function PaymentsPage() {
   const [switchingCompany, setSwitchingCompany] = useState(false);
 
   const [mode, setMode] = useState<TreasuryMode>('compra');
-  const [tab, setTab] = useState<MainTab>('ordenes');
+  const [tab, setTab] = useState<MainTab>(() => {
+    const t = searchParams.get('tab');
+    const valid: MainTab[] = [
+      'ordenes',
+      'cuentas',
+      'presupuestos',
+      'bancos',
+      'inventario',
+      'fiscal',
+      'entregas',
+      'contabilidad',
+    ];
+    return t && valid.includes(t as MainTab) ? (t as MainTab) : 'ordenes';
+  });
+  const initialWarehouseFilter = searchParams.get('warehouse') ?? '';
 
   const [summary, setSummary] = useState<TreasurySummary | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mappings, setMappings] = useState<AccountingMapping[]>([]);
   const [fiscalConfig, setFiscalConfig] = useState<FiscalConfig | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [movements, setMovements] = useState<InventoryMovement[]>([]);
   const [orders, setOrders] = useState<TreasuryOrder[]>([]);
   const [invoices, setInvoices] = useState<FiscalInvoice[]>([]);
@@ -207,6 +223,7 @@ export function PaymentsPage() {
         bmovs,
         buds,
         dnotes,
+        whs,
         cs,
         defs,
       ] = await Promise.all([
@@ -224,6 +241,7 @@ export function PaymentsPage() {
         apiGet<BankMovement[]>(`/treasury/bank-movements?limit=120${eqAmp}`),
         apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`),
         apiGet<DeliveryNote[]>(`/treasury/delivery-notes${eq}`),
+        apiGet<Warehouse[]>(`/treasury/warehouses${eq}`).catch(() => [] as Warehouse[]),
         apiGet<Case[]>('/cases').catch(() => [] as Case[]),
         apiGet<CaseDefinition[]>('/case-definitions').catch(() => [] as CaseDefinition[]),
       ]);
@@ -233,6 +251,7 @@ export function PaymentsPage() {
       setMappings(maps);
       setFiscalConfig(fcfg);
       setProducts(prods);
+      setWarehouses(Array.isArray(whs) ? whs : []);
       setMovements(movs);
       setOrders(ords);
       setInvoices(invs);
@@ -1277,6 +1296,8 @@ export function PaymentsPage() {
             <InventoryTab
               companyId={selectedCompanyId}
               products={products}
+              warehouses={warehouses}
+              initialWarehouseFilter={initialWarehouseFilter}
               movements={movements}
               currency={currency}
               onRefresh={async () => {

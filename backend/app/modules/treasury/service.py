@@ -12,7 +12,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.logging import log
@@ -42,6 +42,7 @@ from app.modules.treasury.models import (
     SupplierBudget,
     TreasuryCompany,
     TreasuryOrder,
+    Warehouse,
 )
 from app.modules.treasury.schemas import (
     AccountCreate,
@@ -64,6 +65,8 @@ from app.modules.treasury.schemas import (
     StockAdjustCreate,
     SupplierBudgetCreate,
     SupplierBudgetUpdate,
+    WarehouseCreate,
+    WarehouseUpdate,
 )
 
 Q2 = Decimal("0.01")
@@ -921,27 +924,224 @@ def update_fiscal_config(
     return cfg
 
 
+# --- Almacenes ---------------------------------------------------------------
+def _serialize_warehouse(
+    wh: Warehouse, *, empresa_nombre: str, productos_count: int
+) -> dict[str, Any]:
+    return {
+        "id": wh.id,
+        "empresa_id": wh.empresa_id,
+        "empresa_nombre": empresa_nombre,
+        "codigo": wh.codigo,
+        "nombre": wh.nombre,
+        "ubicacion": wh.ubicacion,
+        "descripcion": wh.descripcion,
+        "activo": wh.activo,
+        "productos_count": productos_count,
+        "created_at": wh.created_at,
+        "updated_at": wh.updated_at,
+    }
+
+
+def _resolve_warehouse(
+    db: Session, tenant_id: UUID, empresa_id: UUID, almacen_id: UUID | None
+) -> Warehouse | None:
+    if almacen_id is None:
+        return None
+    wh = db.execute(
+        select(Warehouse).where(
+            Warehouse.tenant_id == tenant_id,
+            Warehouse.empresa_id == empresa_id,
+            Warehouse.id == almacen_id,
+        )
+    ).scalar_one_or_none()
+    if wh is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Almacén no encontrado para esta empresa",
+        )
+    return wh
+
+
+def list_warehouses(
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    all_companies: bool = False,
+) -> list[dict[str, Any]]:
+    ensure_defaults(db, tenant_id, None if all_companies else empresa_id)
+    db.commit()
+    companies = {
+        c.id: c.nombre
+        for c in db.execute(
+            select(TreasuryCompany).where(TreasuryCompany.tenant_id == tenant_id)
+        ).scalars()
+    }
+    stmt = select(Warehouse).where(Warehouse.tenant_id == tenant_id)
+    if not all_companies:
+        comp = ensure_defaults(db, tenant_id, empresa_id)
+        stmt = stmt.where(Warehouse.empresa_id == comp.id)
+    warehouses = db.execute(stmt.order_by(Warehouse.codigo.asc())).scalars().all()
+    counts = dict(
+        db.execute(
+            select(Product.almacen_id, func.count(Product.id))
+            .where(Product.tenant_id == tenant_id, Product.almacen_id.is_not(None))
+            .group_by(Product.almacen_id)
+        ).all()
+    )
+    return [
+        _serialize_warehouse(
+            wh,
+            empresa_nombre=companies.get(wh.empresa_id, ""),
+            productos_count=int(counts.get(wh.id, 0)),
+        )
+        for wh in warehouses
+    ]
+
+
+def create_warehouse(
+    db: Session,
+    tenant_id: UUID,
+    payload: WarehouseCreate,
+    actor: Actor,
+    *,
+    empresa_id: UUID | None = None,
+) -> dict[str, Any]:
+    company = ensure_defaults(db, tenant_id, empresa_id)
+    codigo = payload.codigo.strip().upper()
+    exists = db.execute(
+        select(Warehouse).where(
+            Warehouse.tenant_id == tenant_id,
+            Warehouse.empresa_id == company.id,
+            Warehouse.codigo == codigo,
+        )
+    ).scalar_one_or_none()
+    if exists is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe un almacén con el código {codigo} en esta empresa",
+        )
+    wh = Warehouse(
+        tenant_id=tenant_id,
+        empresa_id=company.id,
+        codigo=codigo,
+        nombre=payload.nombre.strip(),
+        ubicacion=payload.ubicacion.strip(),
+        descripcion=(payload.descripcion or "").strip() or None,
+        activo=payload.activo,
+    )
+    db.add(wh)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "inventario.almacen_creado",
+        "almacen",
+        entidad_id=wh.id,
+        descripcion=f"Creó almacén {wh.codigo} · {wh.nombre} ({company.nombre})",
+    )
+    db.commit()
+    db.refresh(wh)
+    return _serialize_warehouse(wh, empresa_nombre=company.nombre, productos_count=0)
+
+
+def update_warehouse(
+    db: Session,
+    tenant_id: UUID,
+    warehouse_id: UUID,
+    payload: WarehouseUpdate,
+    actor: Actor,
+) -> dict[str, Any]:
+    wh = db.execute(
+        select(Warehouse).where(Warehouse.tenant_id == tenant_id, Warehouse.id == warehouse_id)
+    ).scalar_one_or_none()
+    if wh is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Almacén no encontrado")
+    if payload.nombre is not None:
+        wh.nombre = payload.nombre.strip()
+    if payload.ubicacion is not None:
+        wh.ubicacion = payload.ubicacion.strip()
+    if payload.descripcion is not None:
+        wh.descripcion = payload.descripcion.strip() or None
+    if payload.activo is not None:
+        wh.activo = payload.activo
+    audit.record_by(
+        db,
+        actor,
+        "inventario.almacen_actualizado",
+        "almacen",
+        entidad_id=wh.id,
+        descripcion=f"Actualizó almacén {wh.codigo} · {wh.nombre}",
+    )
+    db.commit()
+    db.refresh(wh)
+    company = db.get(TreasuryCompany, wh.empresa_id)
+    count = int(
+        db.execute(
+            select(func.count(Product.id)).where(
+                Product.tenant_id == tenant_id, Product.almacen_id == wh.id
+            )
+        ).scalar_one()
+    )
+    return _serialize_warehouse(
+        wh, empresa_nombre=company.nombre if company else "", productos_count=count
+    )
+
+
 # --- Inventario --------------------------------------------------------------
+def _resolve_tax_fields(
+    *,
+    condicion_fiscal: str | None,
+    aplica_iva: bool | None,
+    porcentaje_retencion: Decimal | None,
+    current_condicion: str = "gravable",
+    current_retencion: Decimal = Decimal("0.00"),
+) -> tuple[str, bool, Decimal]:
+    if condicion_fiscal is not None:
+        cond = condicion_fiscal
+    elif aplica_iva is not None:
+        cond = "gravable" if aplica_iva else "exento"
+    else:
+        cond = current_condicion
+    if cond == "exento":
+        return "exento", False, Decimal("0.00")
+    ret = _q2(porcentaje_retencion if porcentaje_retencion is not None else current_retencion)
+    return "gravable", True, ret
+
+
 def list_products(
     db: Session,
     tenant_id: UUID,
     *,
     empresa_id: UUID | None = None,
+    q: str | None = None,
+    almacen_id: UUID | None = None,
+    sin_almacen: bool = False,
+    categoria: str | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> Sequence[Product]:
     company = ensure_defaults(db, tenant_id, empresa_id)
     db.commit()
-    return (
-        db.execute(
-            select(Product)
-            .where(Product.tenant_id == tenant_id, Product.empresa_id == company.id)
-            .order_by(Product.sku)
-            .offset(offset)
-            .limit(limit)
+    stmt = select(Product).where(Product.tenant_id == tenant_id, Product.empresa_id == company.id)
+    if sin_almacen:
+        stmt = stmt.where(Product.almacen_id.is_(None))
+    elif almacen_id is not None:
+        stmt = stmt.where(Product.almacen_id == almacen_id)
+    if categoria and categoria.strip():
+        stmt = stmt.where(func.lower(Product.categoria) == categoria.strip().lower())
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Product.sku.ilike(like),
+                Product.nombre.ilike(like),
+                Product.categoria.ilike(like),
+            )
         )
-        .scalars()
-        .all()
+    return (
+        db.execute(stmt.order_by(Product.sku).offset(offset).limit(limit)).unique().scalars().all()
     )
 
 
@@ -966,9 +1166,16 @@ def create_product(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe un producto con el SKU {sku}",
         )
+    warehouse = _resolve_warehouse(db, tenant_id, emp_id, payload.almacen_id)
+    condicion, aplica_iva, retencion = _resolve_tax_fields(
+        condicion_fiscal=payload.condicion_fiscal,
+        aplica_iva=payload.aplica_iva,
+        porcentaje_retencion=payload.porcentaje_retencion,
+    )
     prod = Product(
         tenant_id=tenant_id,
         empresa_id=emp_id,
+        almacen_id=warehouse.id if warehouse else None,
         sku=sku,
         nombre=payload.nombre.strip(),
         descripcion=(payload.descripcion or "").strip() or None,
@@ -978,7 +1185,9 @@ def create_product(
         stock_minimo=_q3(payload.stock_minimo),
         costo_unitario=_q2(payload.costo_unitario),
         precio_venta=_q2(payload.precio_venta),
-        aplica_iva=payload.aplica_iva,
+        condicion_fiscal=condicion,
+        porcentaje_retencion=retencion,
+        aplica_iva=aplica_iva,
         activo=True,
     )
     db.add(prod)
@@ -1027,14 +1236,30 @@ def update_product(
         prod.categoria = payload.categoria.strip() or "General"
     if payload.unidad is not None:
         prod.unidad = payload.unidad.strip() or "unidad"
+    if "almacen_id" in payload.model_fields_set:
+        warehouse = _resolve_warehouse(db, tenant_id, prod.empresa_id, payload.almacen_id)
+        prod.almacen_id = warehouse.id if warehouse else None
     if payload.stock_minimo is not None:
         prod.stock_minimo = _q3(payload.stock_minimo)
     if payload.costo_unitario is not None:
         prod.costo_unitario = _q2(payload.costo_unitario)
     if payload.precio_venta is not None:
         prod.precio_venta = _q2(payload.precio_venta)
-    if payload.aplica_iva is not None:
-        prod.aplica_iva = payload.aplica_iva
+    if (
+        payload.condicion_fiscal is not None
+        or payload.aplica_iva is not None
+        or payload.porcentaje_retencion is not None
+    ):
+        condicion, aplica_iva, retencion = _resolve_tax_fields(
+            condicion_fiscal=payload.condicion_fiscal,
+            aplica_iva=payload.aplica_iva,
+            porcentaje_retencion=payload.porcentaje_retencion,
+            current_condicion=prod.condicion_fiscal,
+            current_retencion=prod.porcentaje_retencion,
+        )
+        prod.condicion_fiscal = condicion
+        prod.aplica_iva = aplica_iva
+        prod.porcentaje_retencion = retencion
     if payload.activo is not None:
         prod.activo = payload.activo
     audit.record_by(

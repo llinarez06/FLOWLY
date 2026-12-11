@@ -38,7 +38,6 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/reports', icon: 'bar-chart-3', label: 'Reportes y dashboards', ready: true, module: 'reportes' },
       { to: '/audit', icon: 'fingerprint', label: 'Auditoría', ready: true, module: 'auditoria' },
-      { to: '/products', icon: 'target', label: 'Productos y completitud', ready: false, module: 'productos' },
       { to: '/payments', icon: 'banknote', label: 'Pagos y tesorería', ready: true, module: 'pagos' },
     ],
   },
@@ -47,6 +46,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/tenants', icon: 'building-2', label: 'Organizaciones', ready: true, platformOnly: true },
       { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true, module: 'pagos' },
+      { to: '/warehouses', icon: 'database', label: 'Almacenes', ready: true, module: 'pagos' },
       { to: '/users', icon: 'users', label: 'Usuarios', ready: true, module: 'usuarios' },
       { to: '/rbac/roles', icon: 'shield-check', label: 'Roles y permisos', ready: true, module: 'rbac' },
       { to: '/workflows', icon: 'workflow', label: 'Workflows', ready: true, module: 'workflows' },

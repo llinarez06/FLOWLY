@@ -124,6 +124,36 @@ class FiscalConfigRead(BaseModel):
     campos_dinamicos: list[dict[str, Any]]
 
 
+# --- Almacenes ---------------------------------------------------------------
+class WarehouseCreate(BaseModel):
+    codigo: str = Field(min_length=1, max_length=32)
+    nombre: str = Field(min_length=2, max_length=160)
+    ubicacion: str = Field(min_length=2, max_length=500)
+    descripcion: str | None = None
+    activo: bool = True
+
+
+class WarehouseUpdate(BaseModel):
+    nombre: str | None = Field(default=None, min_length=2, max_length=160)
+    ubicacion: str | None = Field(default=None, min_length=2, max_length=500)
+    descripcion: str | None = None
+    activo: bool | None = None
+
+
+class WarehouseRead(BaseModel):
+    id: UUID
+    empresa_id: UUID
+    empresa_nombre: str
+    codigo: str
+    nombre: str
+    ubicacion: str
+    descripcion: str | None
+    activo: bool
+    productos_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 # --- Inventario --------------------------------------------------------------
 class ProductCreate(BaseModel):
     sku: str = Field(min_length=1, max_length=64)
@@ -131,10 +161,13 @@ class ProductCreate(BaseModel):
     descripcion: str | None = None
     categoria: str = Field(default="General", max_length=80)
     unidad: str = Field(default="unidad", max_length=24)
+    almacen_id: UUID | None = None
     stock_actual: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     stock_minimo: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     costo_unitario: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     precio_venta: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    condicion_fiscal: Literal["exento", "gravable"] | None = None
+    porcentaje_retencion: Decimal = Field(default=Decimal("0"), ge=Decimal("0"), le=Decimal("100"))
     aplica_iva: bool = True
 
 
@@ -143,9 +176,12 @@ class ProductUpdate(BaseModel):
     descripcion: str | None = None
     categoria: str | None = Field(default=None, max_length=80)
     unidad: str | None = Field(default=None, max_length=24)
+    almacen_id: UUID | None = None
     stock_minimo: Decimal | None = Field(default=None, ge=Decimal("0"))
     costo_unitario: Decimal | None = Field(default=None, ge=Decimal("0"))
     precio_venta: Decimal | None = Field(default=None, ge=Decimal("0"))
+    condicion_fiscal: Literal["exento", "gravable"] | None = None
+    porcentaje_retencion: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
     aplica_iva: bool | None = None
     activo: bool | None = None
 
@@ -159,10 +195,15 @@ class ProductRead(BaseModel):
     descripcion: str | None
     categoria: str
     unidad: str
+    almacen_id: UUID | None
+    almacen_nombre: str | None = None
+    almacen_ubicacion: str | None = None
     stock_actual: Decimal
     stock_minimo: Decimal
     costo_unitario: Decimal
     precio_venta: Decimal
+    condicion_fiscal: str
+    porcentaje_retencion: Decimal
     aplica_iva: bool
     activo: bool
     created_at: datetime

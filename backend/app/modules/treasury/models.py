@@ -154,6 +154,40 @@ class FiscalConfig(Base):
     )
 
 
+class Warehouse(Base):
+    """Almacén físico/lógico por empresa para clasificar el inventario."""
+
+    __tablename__ = "inventario_almacenes"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "codigo", name="uq_inventario_almacenes_emp_codigo"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    codigo: Mapped[str] = mapped_column(String(32), nullable=False)
+    nombre: Mapped[str] = mapped_column(String(160), nullable=False)
+    ubicacion: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    descripcion: Mapped[str | None] = mapped_column(Text, nullable=True)
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class Product(Base):
     __tablename__ = "inventario_productos"
     __table_args__ = (
@@ -170,6 +204,11 @@ class Product(Base):
         PGUUID(as_uuid=True),
         ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    almacen_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("inventario_almacenes.id", ondelete="SET NULL"),
+        nullable=True,
     )
     sku: Mapped[str] = mapped_column(String(64), nullable=False)
     nombre: Mapped[str] = mapped_column(String(200), nullable=False)
@@ -188,6 +227,12 @@ class Product(Base):
     precio_venta: Mapped[Decimal] = mapped_column(
         Numeric(14, 2), nullable=False, default=Decimal("0")
     )
+    condicion_fiscal: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="gravable"
+    )  # gravable | exento
+    porcentaje_retencion: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0.00")
+    )
     aplica_iva: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -196,6 +241,16 @@ class Product(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+    almacen: Mapped[Warehouse | None] = relationship(lazy="joined")
+
+    @property
+    def almacen_nombre(self) -> str | None:
+        return self.almacen.nombre if self.almacen else None
+
+    @property
+    def almacen_ubicacion(self) -> str | None:
+        return self.almacen.ubicacion if self.almacen else None
 
 
 class InventoryMovement(Base):

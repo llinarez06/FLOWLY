@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ApiError, apiPatch, apiPost } from '../../core/api';
 import { toast } from '../../core/toast';
 import { formatDateTime } from '../../core/taxonomy';
@@ -9,6 +10,8 @@ import {
   toNum,
   type InventoryMovement,
   type Product,
+  type TaxCondition,
+  type Warehouse,
 } from '../../core/treasury';
 import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
@@ -16,6 +19,8 @@ import { Modal } from '../../components/Modal';
 type Props = {
   companyId: string;
   products: Product[];
+  warehouses: Warehouse[];
+  initialWarehouseFilter?: string;
   movements: InventoryMovement[];
   currency: string;
   onRefresh: () => Promise<void>;
@@ -25,6 +30,8 @@ type Props = {
 export function InventoryTab({
   companyId,
   products,
+  warehouses,
+  initialWarehouseFilter = '',
   movements,
   currency,
   onRefresh,
@@ -32,17 +39,26 @@ export function InventoryTab({
 }: Props) {
   const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
   const [query, setQuery] = useState('');
+  const [warehouseFilter, setWarehouseFilter] = useState(initialWarehouseFilter);
+  const [categoryFilter, setCategoryFilter] = useState('');
+
+  useEffect(() => {
+    setWarehouseFilter(initialWarehouseFilter);
+  }, [initialWarehouseFilter, companyId]);
+
   const [editing, setEditing] = useState<Product | 'new' | null>(null);
   const [sku, setSku] = useState('');
   const [nombre, setNombre] = useState('');
   const [descripcion, setDescripcion] = useState('');
   const [categoria, setCategoria] = useState('General');
   const [unidad, setUnidad] = useState('unidad');
+  const [almacenId, setAlmacenId] = useState('');
   const [stockInicial, setStockInicial] = useState('0');
   const [stockMinimo, setStockMinimo] = useState('5');
   const [costo, setCosto] = useState('0');
   const [precio, setPrecio] = useState('0');
-  const [aplicaIva, setAplicaIva] = useState(true);
+  const [condicionFiscal, setCondicionFiscal] = useState<TaxCondition>('gravable');
+  const [porcentajeRetencion, setPorcentajeRetencion] = useState('0');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -52,13 +68,34 @@ export function InventoryTab({
   const [adjCosto, setAdjCosto] = useState('');
   const [adjNotas, setAdjNotas] = useState('');
 
+  const activeWarehouses = useMemo(() => warehouses.filter((w) => w.activo), [warehouses]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of products) {
+      if (p.categoria && p.categoria.trim()) set.add(p.categoria.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'es'));
+  }, [products]);
+
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (!term) return products;
-    return products.filter((p) =>
-      [p.sku, p.nombre, p.categoria].some((v) => v.toLowerCase().includes(term)),
-    );
-  }, [products, query]);
+    return products.filter((p) => {
+      if (warehouseFilter === '__none__' && p.almacen_id) return false;
+      if (warehouseFilter && warehouseFilter !== '__none__' && p.almacen_id !== warehouseFilter) {
+        return false;
+      }
+      if (categoryFilter && p.categoria.trim().toLowerCase() !== categoryFilter.toLowerCase()) {
+        return false;
+      }
+      if (!term) return true;
+      return [p.sku, p.nombre, p.categoria, p.almacen_nombre ?? '', p.almacen_ubicacion ?? ''].some(
+        (v) => v.toLowerCase().includes(term),
+      );
+    });
+  }, [products, query, warehouseFilter, categoryFilter]);
+
+  const hasFilters = Boolean(query.trim() || warehouseFilter || categoryFilter);
 
   function openNew() {
     setEditing('new');
@@ -67,26 +104,43 @@ export function InventoryTab({
     setDescripcion('');
     setCategoria('General');
     setUnidad('unidad');
+    setAlmacenId(
+      warehouseFilter && warehouseFilter !== '__none__'
+        ? warehouseFilter
+        : activeWarehouses[0]?.id ?? '',
+    );
     setStockInicial('0');
     setStockMinimo('5');
     setCosto('0');
     setPrecio('0');
-    setAplicaIva(true);
+    setCondicionFiscal('gravable');
+    setPorcentajeRetencion('0');
     setFormError(null);
   }
 
   function openEdit(p: Product) {
+    const cond: TaxCondition =
+      p.condicion_fiscal === 'exento' || !p.aplica_iva ? 'exento' : 'gravable';
     setEditing(p);
     setSku(p.sku);
     setNombre(p.nombre);
     setDescripcion(p.descripcion ?? '');
     setCategoria(p.categoria);
     setUnidad(p.unidad);
+    setAlmacenId(p.almacen_id ?? '');
     setStockMinimo(String(toNum(p.stock_minimo)));
     setCosto(String(toNum(p.costo_unitario)));
     setPrecio(String(toNum(p.precio_venta)));
-    setAplicaIva(p.aplica_iva);
+    setCondicionFiscal(cond);
+    setPorcentajeRetencion(cond === 'exento' ? '0' : String(toNum(p.porcentaje_retencion)));
     setFormError(null);
+  }
+
+  function onTaxConditionChange(next: TaxCondition) {
+    setCondicionFiscal(next);
+    if (next === 'exento') {
+      setPorcentajeRetencion('0');
+    }
   }
 
   async function saveProduct() {
@@ -94,9 +148,15 @@ export function InventoryTab({
       setFormError('SKU y nombre del producto son obligatorios.');
       return;
     }
+    const retVal = condicionFiscal === 'gravable' ? Number(porcentajeRetencion) || 0 : 0;
+    if (condicionFiscal === 'gravable' && (retVal < 0 || retVal > 100)) {
+      setFormError('El porcentaje de retención debe estar entre 0 y 100 %.');
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
+      const isGravable = condicionFiscal === 'gravable';
       if (editing === 'new') {
         await apiPost(`/treasury/products${companyQuery}`, {
           sku: sku.trim(),
@@ -104,11 +164,14 @@ export function InventoryTab({
           descripcion: descripcion.trim() || null,
           categoria: categoria.trim() || 'General',
           unidad: unidad.trim() || 'unidad',
+          almacen_id: almacenId || null,
           stock_actual: Number(stockInicial) || 0,
           stock_minimo: Number(stockMinimo) || 0,
           costo_unitario: Number(costo) || 0,
           precio_venta: Number(precio) || 0,
-          aplica_iva: aplicaIva,
+          condicion_fiscal: condicionFiscal,
+          porcentaje_retencion: retVal,
+          aplica_iva: isGravable,
         });
         onNotice(`Producto «${nombre.trim()}» agregado al inventario.`);
       } else if (editing) {
@@ -117,10 +180,13 @@ export function InventoryTab({
           descripcion: descripcion.trim() || null,
           categoria: categoria.trim() || 'General',
           unidad: unidad.trim() || 'unidad',
+          almacen_id: almacenId || null,
           stock_minimo: Number(stockMinimo) || 0,
           costo_unitario: Number(costo) || 0,
           precio_venta: Number(precio) || 0,
-          aplica_iva: aplicaIva,
+          condicion_fiscal: condicionFiscal,
+          porcentaje_retencion: retVal,
+          aplica_iva: isGravable,
         });
         onNotice(`Producto «${nombre.trim()}» actualizado.`);
       }
@@ -178,8 +244,8 @@ export function InventoryTab({
           <div>
             <h3>Catálogo e inventario de la empresa</h3>
             <p className="card-sub">
-              Las compras incrementan existencias y las ventas como proveedor rebajan stock y
-              generan costo de ventas automáticamente.
+              Clasifica tus productos por almacén, categoría y condición fiscal (Exento o Gravable
+              con retención). {filtered.length} de {products.length} producto(s).
             </p>
           </div>
           <div className="table-tools">
@@ -187,11 +253,49 @@ export function InventoryTab({
               <Icon name="search" size={15} />
               <input
                 id="inv-search"
-                placeholder="Buscar SKU, producto o categoría…"
+                placeholder="Filtrar por producto o SKU…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
             </label>
+            <select
+              aria-label="Filtrar por almacén"
+              value={warehouseFilter}
+              onChange={(e) => setWarehouseFilter(e.target.value)}
+            >
+              <option value="">Todos los almacenes</option>
+              {warehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.codigo} · {w.nombre}
+                </option>
+              ))}
+              <option value="__none__">Sin almacén</option>
+            </select>
+            <select
+              aria-label="Filtrar por categoría"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+            >
+              <option value="">Todas las categorías</option>
+              {categories.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            {hasFilters && (
+              <button
+                type="button"
+                className="ghost btn-inline"
+                onClick={() => {
+                  setQuery('');
+                  setWarehouseFilter('');
+                  setCategoryFilter('');
+                }}
+              >
+                <Icon name="x" size={14} /> Limpiar
+              </button>
+            )}
             <button type="button" className="primary btn-inline" onClick={openNew}>
               <Icon name="plus" size={15} /> Nuevo producto
             </button>
@@ -204,7 +308,9 @@ export function InventoryTab({
               <tr>
                 <th>SKU</th>
                 <th>Producto</th>
+                <th>Almacén</th>
                 <th>Categoría</th>
+                <th>Condición fiscal</th>
                 <th className="num">Stock</th>
                 <th className="num">Costo unit.</th>
                 <th className="num">Precio venta</th>
@@ -218,16 +324,38 @@ export function InventoryTab({
                 const min = toNum(p.stock_minimo);
                 const low = stock <= min;
                 const valuation = stock * toNum(p.costo_unitario);
+                const isExento = p.condicion_fiscal === 'exento' || !p.aplica_iva;
+                const retPct = toNum(p.porcentaje_retencion);
                 return (
                   <tr key={p.id}>
                     <td className="mono">{p.sku}</td>
                     <td>
                       <div className="cell-main">{p.nombre}</div>
-                      <div className="cell-sub">
-                        {p.unidad} · {p.aplica_iva ? 'Gravado IVA' : 'Exento'}
-                      </div>
+                      <div className="cell-sub">{p.unidad}</div>
+                    </td>
+                    <td>
+                      {p.almacen_nombre ? (
+                        <>
+                          <div className="cell-main">{p.almacen_nombre}</div>
+                          {p.almacen_ubicacion && (
+                            <div className="cell-sub">{p.almacen_ubicacion}</div>
+                          )}
+                        </>
+                      ) : (
+                        <span className="muted">Sin asignar</span>
+                      )}
                     </td>
                     <td>{p.categoria}</td>
+                    <td>
+                      {isExento ? (
+                        <span className="pill neutral subtle">Exento</span>
+                      ) : (
+                        <div>
+                          <span className="pill ok subtle">Gravable</span>
+                          <div className="cell-sub">Retención: {retPct}%</div>
+                        </div>
+                      )}
+                    </td>
                     <td className="num">
                       <span className={`pill ${low ? 'alert' : 'ok'} subtle`}>
                         <span className="dot" />
@@ -263,8 +391,10 @@ export function InventoryTab({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="empty">
-                    Sin productos registrados. Crea el primero para operar compras y ventas.
+                  <td colSpan={10} className="empty">
+                    {hasFilters
+                      ? 'Ningún producto coincide con los filtros seleccionados.'
+                      : 'Sin productos registrados. Crea el primero para operar compras y ventas.'}
                   </td>
                 </tr>
               )}
@@ -390,13 +520,36 @@ export function InventoryTab({
                 />
               </div>
             </div>
-            <div className="field">
-              <label htmlFor="prod-name">Nombre del producto</label>
-              <input
-                id="prod-name"
-                value={nombre}
-                onChange={(e) => setNombre(e.target.value)}
-              />
+            <div className="form-row">
+              <div className="field">
+                <label htmlFor="prod-name">Nombre del producto</label>
+                <input
+                  id="prod-name"
+                  value={nombre}
+                  onChange={(e) => setNombre(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="prod-wh">Almacén</label>
+                <select
+                  id="prod-wh"
+                  value={almacenId}
+                  onChange={(e) => setAlmacenId(e.target.value)}
+                >
+                  <option value="">Sin almacén asignado</option>
+                  {activeWarehouses.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.codigo} · {w.nombre} ({w.ubicacion})
+                    </option>
+                  ))}
+                </select>
+                {activeWarehouses.length === 0 && (
+                  <small className="muted">
+                    No hay almacenes en esta empresa.{' '}
+                    <Link to="/warehouses">Crear almacén en Configuración</Link>
+                  </small>
+                )}
+              </div>
             </div>
             <div className="field">
               <label htmlFor="prod-desc">Descripción</label>
@@ -454,14 +607,41 @@ export function InventoryTab({
                 />
               </div>
             </div>
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={aplicaIva}
-                onChange={(e) => setAplicaIva(e.target.checked)}
-              />{' '}
-              Aplica IVA en compras y ventas
-            </label>
+            <div className="form-row">
+              <div className="field">
+                <label htmlFor="prod-tax">Condición fiscal</label>
+                <select
+                  id="prod-tax"
+                  value={condicionFiscal}
+                  onChange={(e) => onTaxConditionChange(e.target.value as TaxCondition)}
+                >
+                  <option value="gravable">Gravable</option>
+                  <option value="exento">Exento</option>
+                </select>
+              </div>
+              {condicionFiscal === 'gravable' ? (
+                <div className="field">
+                  <label htmlFor="prod-ret">Porcentaje de retención (%)</label>
+                  <input
+                    id="prod-ret"
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="0.01"
+                    value={porcentajeRetencion}
+                    placeholder="Ej. 75"
+                    onChange={(e) => setPorcentajeRetencion(e.target.value)}
+                  />
+                </div>
+              ) : (
+                <div className="field">
+                  <label>Porcentaje de retención</label>
+                  <p className="muted" style={{ paddingTop: '0.55rem' }}>
+                    Producto exento: no aplica porcentaje de retención.
+                  </p>
+                </div>
+              )}
+            </div>
             {formError && <div className="error">{formError}</div>}
           </div>
         </Modal>

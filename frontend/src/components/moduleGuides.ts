@@ -481,7 +481,52 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
       'Activar o desactivar sin borrar históricos',
     ],
     tip: '«Empresas» separa razones sociales dentro de tu misma organización. Si eres administrador de plataforma y necesitas crear un cliente externo totalmente aislado, usa «Organizaciones».',
-    related: [{ to: '/payments', label: 'Pagos y tesorería' }],
+    related: [
+      { to: '/payments', label: 'Pagos y tesorería' },
+      { to: '/warehouses', label: 'Almacenes' },
+    ],
+  },
+
+  warehouses: {
+    id: 'warehouses',
+    title: 'Almacenes',
+    icon: 'database',
+    summary: 'Registra almacenes y sus ubicaciones por empresa para clasificar todo el inventario.',
+    purpose:
+      'Permite definir almacenes físicos o lógicos para cada empresa, registrando su ubicación exacta para clasificar y filtrar productos en el inventario de Pagos y tesorería.',
+    steps: [
+      {
+        icon: 'plus',
+        title: '1. Crea un almacén por empresa',
+        body: 'Pulsa «Nuevo almacén», selecciona la empresa, asigna un código (ej. ALM-01), nombre y su ubicación física.',
+      },
+      {
+        icon: 'database',
+        title: '2. Clasifica el inventario',
+        body: 'Al crear o editar un producto en «Pagos y tesorería → Inventario», elige el almacén donde se resguarda.',
+      },
+      {
+        icon: 'filter',
+        title: '3. Filtra por almacén, producto o categoría',
+        body: 'Desde el listado puedes saltar directo al inventario filtrado por ese almacén o combinar filtros en la pestaña Inventario.',
+      },
+      {
+        icon: 'sliders-horizontal',
+        title: '4. Actualiza ubicaciones o estado',
+        body: 'Edita la ubicación cuando cambie o desactiva almacenes cerrados sin perder el histórico de productos.',
+      },
+    ],
+    actions: [
+      'Cargar almacenes por empresa',
+      'Registrar ubicación exacta',
+      'Clasificar productos por almacén',
+      'Filtrar inventario por almacén y categoría',
+    ],
+    tip: 'Cada empresa solo ve sus propios almacenes al cargar productos en Pagos y tesorería, manteniendo separada la logística de cada compañía.',
+    related: [
+      { to: '/payments', label: 'Pagos y tesorería' },
+      { to: '/companies', label: 'Empresas' },
+    ],
   },
 
   tenants: {
@@ -743,6 +788,7 @@ export function getModuleGuide(pathname: string): ModuleGuideEntry {
   if (pathname.startsWith('/audit')) return GUIDES.audit;
   if (pathname.startsWith('/payments')) return GUIDES.payments;
   if (pathname.startsWith('/companies')) return GUIDES.companies;
+  if (pathname.startsWith('/warehouses')) return GUIDES.warehouses;
   if (pathname.startsWith('/tenants')) return GUIDES.tenants;
   if (pathname.startsWith('/users')) return GUIDES.users;
   if (pathname.startsWith('/rbac')) return GUIDES.roles;

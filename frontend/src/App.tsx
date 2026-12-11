@@ -48,6 +48,9 @@ const PaymentsPage = lazy(() =>
 const CompaniesPage = lazy(() =>
   import('./modules/companies/CompaniesPage').then((m) => ({ default: m.CompaniesPage })),
 );
+const WarehousesPage = lazy(() =>
+  import('./modules/warehouses/WarehousesPage').then((m) => ({ default: m.WarehousesPage })),
+);
 const UsersPage = lazy(() =>
   import('./modules/users/UsersPage').then((m) => ({ default: m.UsersPage })),
 );
@@ -254,6 +257,14 @@ export default function App() {
             element={
               <LazyRoute>
                 <CompaniesPage />
+              </LazyRoute>
+            }
+          />
+          <Route
+            path="warehouses"
+            element={
+              <LazyRoute>
+                <WarehousesPage />
               </LazyRoute>
             }
           />

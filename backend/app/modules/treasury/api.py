@@ -54,6 +54,9 @@ from app.modules.treasury.schemas import (
     SupplierBudgetRead,
     SupplierBudgetUpdate,
     TreasurySummary,
+    WarehouseCreate,
+    WarehouseRead,
+    WarehouseUpdate,
 )
 
 router = APIRouter(prefix="/treasury", tags=["treasury"])
@@ -141,10 +144,47 @@ def update_fiscal_config(
     )
 
 
+# --- Almacenes ---------------------------------------------------------------
+@router.get("/warehouses", response_model=list[WarehouseRead])
+def list_warehouses(
+    empresa_id: UUID | None = Query(default=None),
+    all_companies: bool = Query(default=False),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_warehouses(
+        db, current.tenant_id, empresa_id=empresa_id, all_companies=all_companies
+    )
+
+
+@router.post("/warehouses", response_model=WarehouseRead, status_code=status.HTTP_201_CREATED)
+def create_warehouse(
+    payload: WarehouseCreate,
+    empresa_id: UUID | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_warehouse(db, current.tenant_id, payload, current, empresa_id=empresa_id)
+
+
+@router.patch("/warehouses/{warehouse_id}", response_model=WarehouseRead)
+def update_warehouse(
+    warehouse_id: UUID,
+    payload: WarehouseUpdate,
+    current: CurrentUser = Depends(require_permission("pagos", "editar")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.update_warehouse(db, current.tenant_id, warehouse_id, payload, current)
+
+
 # --- Inventario --------------------------------------------------------------
 @router.get("/products", response_model=list[ProductRead])
 def list_products(
     empresa_id: UUID | None = Query(default=None),
+    q: str | None = Query(default=None),
+    almacen_id: UUID | None = Query(default=None),
+    sin_almacen: bool = Query(default=False),
+    categoria: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
@@ -152,7 +192,15 @@ def list_products(
 ) -> list[Product]:
     return list(
         service.list_products(
-            db, current.tenant_id, empresa_id=empresa_id, limit=limit, offset=offset
+            db,
+            current.tenant_id,
+            empresa_id=empresa_id,
+            q=q,
+            almacen_id=almacen_id,
+            sin_almacen=sin_almacen,
+            categoria=categoria,
+            limit=limit,
+            offset=offset,
         )
     )
 

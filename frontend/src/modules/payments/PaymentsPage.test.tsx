@@ -334,9 +334,11 @@ describe('PaymentsPage', () => {
     expect(screen.getByText('Valor en inventario')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Modo Venta/i }));
-    expect(screen.getByText('Órdenes de venta (como proveedor)')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Órdenes de Compra y Venta' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Nueva venta/i }));
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /Crear Orden de compra o venta/i })[0]!,
+    );
     fireEvent.change(screen.getByLabelText(/Expediente de proveedor/i), {
       target: { value: 'case-prov-1' },
     });
@@ -396,8 +398,14 @@ describe('PaymentsPage', () => {
     fireEvent.change(screen.getByLabelText(/Presupuesto de empresa a afectar/i), {
       target: { value: 'bud-1' },
     });
-    fireEvent.change(screen.getByLabelText(/Referencia/i), {
-      target: { value: 'TRF-5501' },
+    fireEvent.change(screen.getByLabelText(/Método de pago/i), {
+      target: { value: 'zelle' },
+    });
+    fireEvent.change(screen.getByLabelText(/Número de referencia/i), {
+      target: { value: 'ZELLE-5501' },
+    });
+    fireEvent.change(screen.getByLabelText(/Datos de pago del proveedor/i), {
+      target: { value: 'pagos@proveedor-alfa.com' },
     });
     fireEvent.click(screen.getByRole('button', { name: /Confirmar pago a proveedor/i }));
 
@@ -409,7 +417,11 @@ describe('PaymentsPage', () => {
           cuenta_banco_id: 'acc-bank',
           presupuesto_id: 'bud-1',
           monto: 1160,
-          referencia: 'TRF-5501',
+          metodo: 'zelle',
+          banco_nombre: 'Zelle',
+          proveedor_nombre: 'Proveedor Alfa C.A.',
+          proveedor_datos: 'pagos@proveedor-alfa.com',
+          referencia: 'ZELLE-5501',
         }),
       ),
     );

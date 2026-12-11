@@ -12,7 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field
 AccountType = Literal["activo", "pasivo", "patrimonio", "ingreso", "gasto"]
 AccountNature = Literal["deudora", "acreedora"]
 TreasuryMode = Literal["compra", "venta"]
-PaymentMethod = Literal["transferencia", "pago_movil", "efectivo", "cheque", "tarjeta"]
+PaymentMethod = Literal[
+    "transferencia",
+    "pago_movil",
+    "efectivo",
+    "binance",
+    "zelle",
+    "punto_venta",
+    "cheque",
+    "tarjeta",
+]
 MappingProcess = Literal[
     "compra",
     "pago_proveedor",
@@ -371,6 +380,10 @@ class PaymentCreate(BaseModel):
     monto: Decimal = Field(gt=Decimal("0"))
     metodo: PaymentMethod = "transferencia"
     referencia: str = Field(default="", max_length=128)
+    banco_nombre: str = Field(default="", max_length=160)
+    proveedor_nombre: str = Field(default="", max_length=200)
+    proveedor_rif: str = Field(default="", max_length=32)
+    proveedor_datos: str | None = Field(default=None, max_length=1000)
     notas: str | None = None
 
 
@@ -389,6 +402,14 @@ class PaymentRead(BaseModel):
     monto: Decimal
     metodo: str
     referencia: str
+    banco_nombre: str = ""
+    proveedor_nombre: str = ""
+    proveedor_rif: str = ""
+    proveedor_datos: str | None = None
+    comprobante_file_name: str | None = None
+    comprobante_mime_type: str | None = None
+    comprobante_size_bytes: int | None = None
+    tiene_comprobante: bool = False
     notas: str | None
     asiento_id: UUID | None
     created_at: datetime

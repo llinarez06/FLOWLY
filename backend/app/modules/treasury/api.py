@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, get_db, require_any_permission, require_permission
@@ -397,6 +398,38 @@ def register_payment(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return service.register_payment(db, current.tenant_id, payload, current)
+
+
+@router.post("/payments/{payment_id}/voucher", response_model=PaymentRead)
+def upload_payment_voucher(
+    payment_id: UUID,
+    file: UploadFile = File(...),
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.upload_payment_voucher(
+        db,
+        current.tenant_id,
+        payment_id,
+        filename=file.filename or "comprobante.pdf",
+        stream=file.file,
+        actor=current,
+    )
+
+
+@router.get("/payments/{payment_id}/voucher")
+def download_payment_voucher(
+    payment_id: UUID,
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    chunks, mime, fname = service.get_payment_voucher(db, current.tenant_id, payment_id)
+    safe_name = "".join(ch for ch in fname if ch.isalnum() or ch in "._- ").strip() or "comprobante"
+    return StreamingResponse(
+        chunks,
+        media_type=mime,
+        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+    )
 
 
 # --- Libro diario (Asientos contables) ---------------------------------------

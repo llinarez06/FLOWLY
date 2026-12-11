@@ -3,7 +3,15 @@
 export type TreasuryMode = 'compra' | 'venta';
 export type AccountType = 'activo' | 'pasivo' | 'patrimonio' | 'ingreso' | 'gasto';
 export type AccountNature = 'deudora' | 'acreedora';
-export type PaymentMethod = 'transferencia' | 'pago_movil' | 'efectivo' | 'cheque' | 'tarjeta';
+export type PaymentMethod =
+  | 'pago_movil'
+  | 'transferencia'
+  | 'efectivo'
+  | 'binance'
+  | 'zelle'
+  | 'punto_venta'
+  | 'tarjeta'
+  | 'cheque';
 export type MappingProcess =
   | 'compra'
   | 'pago_proveedor'
@@ -243,6 +251,14 @@ export type PaymentRecord = {
   monto: string;
   metodo: PaymentMethod;
   referencia: string;
+  banco_nombre?: string;
+  proveedor_nombre?: string;
+  proveedor_rif?: string;
+  proveedor_datos?: string | null;
+  comprobante_file_name?: string | null;
+  comprobante_mime_type?: string | null;
+  comprobante_size_bytes?: number | null;
+  tiene_comprobante?: boolean;
   notas: string | null;
   asiento_id: string | null;
   created_at: string;
@@ -416,11 +432,14 @@ export const PROCESS_LABEL: Record<MappingProcess, string> = {
 };
 
 export const METHOD_LABEL: Record<PaymentMethod, string> = {
-  transferencia: 'Transferencia bancaria',
   pago_movil: 'Pago Móvil',
+  transferencia: 'Transferencia bancaria',
   efectivo: 'Efectivo',
-  cheque: 'Cheque',
+  binance: 'Binance',
+  zelle: 'Zelle',
+  punto_venta: 'Punto de venta',
   tarjeta: 'Tarjeta',
+  cheque: 'Cheque',
 };
 
 export const MOVEMENT_LABEL: Record<

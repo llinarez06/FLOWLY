@@ -5,16 +5,18 @@ from __future__ import annotations
 import hashlib
 import io
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any
-from uuid import UUID
+from typing import Any, BinaryIO
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.file_security import FileRejectedError, inspect_upload
 from app.core.logging import log
 from app.core.storage import StorageError, build_key, get_storage
 from app.modules.audit import service as audit
@@ -2322,6 +2324,12 @@ def register_payment(
         actor=actor,
     )
 
+    default_rif = invoice.emisor_rif if invoice.modo == "compra" else invoice.receptor_rif
+    prov_nombre = payload.proveedor_nombre.strip() or contraparte
+    prov_rif = payload.proveedor_rif.strip() or default_rif
+    banco_nombre = payload.banco_nombre.strip() or bank_acc.nombre
+    prov_datos = (payload.proveedor_datos or "").strip() or None
+
     payment = PaymentRecord(
         tenant_id=tenant_id,
         empresa_id=emp_id,
@@ -2333,6 +2341,10 @@ def register_payment(
         monto=monto,
         metodo=payload.metodo,
         referencia=payload.referencia.strip(),
+        banco_nombre=banco_nombre,
+        proveedor_nombre=prov_nombre,
+        proveedor_rif=prov_rif,
+        proveedor_datos=prov_datos,
         notas=(payload.notas or "").strip() or None,
         asiento_id=entry.id,
         creado_por=actor.id,
@@ -2354,11 +2366,13 @@ def register_payment(
         entidad_id=payment.id,
         caso_id=invoice.caso_id,
         descripcion=(
-            f"{'Pagó a' if tipo == 'pago_proveedor' else 'Cobró de'} {contraparte} "
+            f"{'Pagó a' if tipo == 'pago_proveedor' else 'Cobró de'} {prov_nombre} "
             f"{monto} {invoice.moneda} ({invoice.numero_factura})"
         ),
         detalles={
             "cuenta_banco": f"{bank_acc.codigo} {bank_acc.nombre}",
+            "banco": banco_nombre,
+            "proveedor_rif": prov_rif,
             "presupuesto": budget.nombre if budget else None,
             "metodo": payment.metodo,
             "referencia": payment.referencia,
@@ -2380,7 +2394,7 @@ def _serialize_payment(p: PaymentRecord) -> dict[str, Any]:
         "tipo": p.tipo,
         "factura_id": p.factura_id,
         "numero_factura": inv.numero_factura if inv else "",
-        "contraparte_nombre": contraparte,
+        "contraparte_nombre": p.proveedor_nombre or contraparte,
         "cuenta_banco_id": p.cuenta_banco_id,
         "cuenta_banco_codigo": p.cuenta_banco.codigo if p.cuenta_banco else "",
         "cuenta_banco_nombre": p.cuenta_banco.nombre if p.cuenta_banco else "",
@@ -2390,10 +2404,114 @@ def _serialize_payment(p: PaymentRecord) -> dict[str, Any]:
         "monto": p.monto,
         "metodo": p.metodo,
         "referencia": p.referencia,
+        "banco_nombre": p.banco_nombre or (p.cuenta_banco.nombre if p.cuenta_banco else ""),
+        "proveedor_nombre": p.proveedor_nombre or contraparte,
+        "proveedor_rif": p.proveedor_rif
+        or ((inv.emisor_rif if inv.modo == "compra" else inv.receptor_rif) if inv else ""),
+        "proveedor_datos": p.proveedor_datos,
+        "comprobante_file_name": p.comprobante_file_name,
+        "comprobante_mime_type": p.comprobante_mime_type,
+        "comprobante_size_bytes": p.comprobante_size_bytes,
+        "tiene_comprobante": bool(p.comprobante_storage_key),
         "notas": p.notas,
         "asiento_id": p.asiento_id,
         "created_at": p.created_at,
     }
+
+
+def upload_payment_voucher(
+    db: Session,
+    tenant_id: UUID,
+    payment_id: UUID,
+    *,
+    filename: str,
+    stream: BinaryIO,
+    actor: Actor,
+) -> dict[str, Any]:
+    payment = db.execute(
+        select(PaymentRecord).where(
+            PaymentRecord.tenant_id == tenant_id, PaymentRecord.id == payment_id
+        )
+    ).unique().scalar_one_or_none()
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Pago no encontrado")
+    try:
+        inspected = inspect_upload(
+            stream, filename, max_bytes=settings.MAX_UPLOAD_MB * 1024 * 1024
+        )
+    except FileRejectedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+    key = f"{tenant_id}/payments/{payment.id}/{uuid4().hex}{inspected.extension[:12]}"
+    storage = get_storage()
+    try:
+        storage.put(
+            key,
+            inspected.stream,
+            size=inspected.size,
+            mime_type=inspected.mime_type,
+            sha256=inspected.sha256,
+            tenant_id=tenant_id,
+        )
+    except StorageError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="No se pudo almacenar el comprobante de pago",
+        ) from exc
+    finally:
+        inspected.stream.close()
+
+    old_key = payment.comprobante_storage_key
+    payment.comprobante_file_name = filename[:255] or f"comprobante{inspected.extension}"
+    payment.comprobante_mime_type = inspected.mime_type
+    payment.comprobante_size_bytes = inspected.size
+    payment.comprobante_storage_key = key
+
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.pago_comprobante",
+        "pago",
+        entidad_id=payment.id,
+        descripcion=f"Cargó comprobante de pago «{payment.comprobante_file_name}»",
+        detalles={"mime_type": inspected.mime_type, "size": inspected.size},
+    )
+    db.commit()
+    db.refresh(payment)
+    if old_key and old_key != key:
+        try:
+            storage.delete(old_key)
+        except StorageError:
+            log.warning("payment_voucher.cleanup_failed", key=old_key)
+    return _serialize_payment(payment)
+
+
+def get_payment_voucher(
+    db: Session, tenant_id: UUID, payment_id: UUID
+) -> tuple[Iterator[bytes], str, str]:
+    payment = db.execute(
+        select(PaymentRecord).where(
+            PaymentRecord.tenant_id == tenant_id, PaymentRecord.id == payment_id
+        )
+    ).unique().scalar_one_or_none()
+    if payment is None or not payment.comprobante_storage_key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Este pago no tiene comprobante adjunto",
+        )
+    storage = get_storage()
+    if not storage.exists(payment.comprobante_storage_key):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="El archivo del comprobante no está disponible en almacenamiento",
+        )
+    return (
+        storage.iter_chunks(payment.comprobante_storage_key),
+        payment.comprobante_mime_type or "application/octet-stream",
+        payment.comprobante_file_name or "comprobante.pdf",
+    )
 
 
 def list_payments(

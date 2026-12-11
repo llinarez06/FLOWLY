@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -561,6 +562,14 @@ class PaymentRecord(Base):
     monto: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     metodo: Mapped[str] = mapped_column(String(32), nullable=False, default="transferencia")
     referencia: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    banco_nombre: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    proveedor_nombre: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    proveedor_rif: Mapped[str] = mapped_column(String(32), nullable=False, default="")
+    proveedor_datos: Mapped[str | None] = mapped_column(Text, nullable=True)
+    comprobante_file_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    comprobante_mime_type: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    comprobante_size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    comprobante_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     notas: Mapped[str | None] = mapped_column(Text, nullable=True)
     asiento_id: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True),

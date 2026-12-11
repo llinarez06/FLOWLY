@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ApiError, apiGet, apiPost, download } from '../../core/api';
+import { ApiError, apiForm, apiGet, apiPost, download } from '../../core/api';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case, type CaseDefinition } from '../../core/taxonomy';
@@ -188,11 +188,22 @@ export function PaymentsPage() {
   // Modal: Cargar pago a proveedor / Registrar cobro de cliente
   const [payingInvoice, setPayingInvoice] = useState<FiscalInvoice | null>(null);
   const [payBankId, setPayBankId] = useState('');
+  const [payBankName, setPayBankName] = useState('');
   const [payBudgetId, setPayBudgetId] = useState('');
   const [payAmount, setPayAmount] = useState('');
-  const [payMethod, setPayMethod] = useState<PaymentMethod>('transferencia');
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('pago_movil');
   const [payRef, setPayRef] = useState('');
+  const [payProviderName, setPayProviderName] = useState('');
+  const [payProviderRif, setPayProviderRif] = useState('');
+  const [payProviderDetails, setPayProviderDetails] = useState('');
+  const [payVoucherFile, setPayVoucherFile] = useState<File | null>(null);
   const [payDate, setPayDate] = useState(() => isoDayFromToday(0));
+  const [viewingVoucher, setViewingVoucher] = useState<{
+    title: string;
+    fileName: string;
+    mime: string;
+    url: string;
+  } | null>(null);
   const [payNotes, setPayNotes] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
@@ -606,15 +617,47 @@ export function PaymentsPage() {
   }
 
   function openPaymentModal(invoice: FiscalInvoice) {
+    const firstAcc = bankAccounts[0];
+    const firstBank = firstAcc ? banks.find((b) => b.cuenta_contable_id === firstAcc.id) : undefined;
     setPayingInvoice(invoice);
-    setPayBankId(bankAccounts[0]?.id ?? '');
+    setPayBankId(firstAcc?.id ?? '');
+    setPayBankName(firstBank?.banco_nombre ?? firstAcc?.nombre ?? '');
     setPayBudgetId('');
     setPayAmount(String(toNum(invoice.saldo_pendiente)));
-    setPayMethod('transferencia');
+    setPayMethod('pago_movil');
     setPayRef('');
+    setPayProviderName(
+      invoice.modo === 'compra' ? invoice.emisor_nombre : invoice.receptor_nombre,
+    );
+    setPayProviderRif(invoice.modo === 'compra' ? invoice.emisor_rif : invoice.receptor_rif);
+    setPayProviderDetails('');
+    setPayVoucherFile(null);
     setPayDate(isoDayFromToday(0));
     setPayNotes('');
     setPaymentError(null);
+  }
+
+  async function openVoucherPreview(p: PaymentRecord) {
+    try {
+      const blob = await download(`/treasury/payments/${p.id}/voucher`);
+      const url = URL.createObjectURL(blob);
+      setViewingVoucher({
+        title: `Comprobante · ${p.numero_factura} (${p.contraparte_nombre})`,
+        fileName: p.comprobante_file_name || 'comprobante',
+        mime: p.comprobante_mime_type || blob.type || 'application/pdf',
+        url,
+      });
+    } catch (e) {
+      toast.error(
+        e instanceof ApiError ? e.message : 'No se pudo cargar el comprobante de pago',
+        'Error al abrir comprobante',
+      );
+    }
+  }
+
+  function closeVoucherPreview() {
+    if (viewingVoucher?.url) URL.revokeObjectURL(viewingVoucher.url);
+    setViewingVoucher(null);
   }
 
   async function confirmPayment() {
@@ -639,15 +682,26 @@ export function PaymentsPage() {
         monto: amount,
         metodo: payMethod,
         referencia: payRef.trim(),
+        banco_nombre: payBankName.trim(),
+        proveedor_nombre: payProviderName.trim(),
+        proveedor_rif: payProviderRif.trim(),
+        proveedor_datos: payProviderDetails.trim() || null,
         notas: payNotes.trim() || null,
       });
+      let voucherNote = '';
+      if (payVoucherFile) {
+        const fd = new FormData();
+        fd.append('file', payVoucherFile);
+        await apiForm<PaymentRecord>(`/treasury/payments/${rec.id}/voucher`, fd);
+        voucherNote = ` Comprobante «${payVoucherFile.name}» adjuntado.`;
+      }
       const isSupplier = payingInvoice.modo === 'compra';
       setPayingInvoice(null);
       await loadAll();
       setNotice(
         isSupplier
-          ? `Pago a proveedor registrado por ${fmtMoney(rec.monto, payingInvoice.moneda)}. Cuenta ${rec.cuenta_banco_codigo} · ${rec.cuenta_banco_nombre}${rec.presupuesto_nombre ? ` y presupuesto «${rec.presupuesto_nombre}»` : ''} actualizados.`
-          : `Cobro a cliente registrado por ${fmtMoney(rec.monto, payingInvoice.moneda)} en ${rec.cuenta_banco_codigo} · ${rec.cuenta_banco_nombre}.`,
+          ? `Pago a proveedor registrado por ${fmtMoney(rec.monto, payingInvoice.moneda)} (${METHOD_LABEL[payMethod]}). Cuenta ${rec.cuenta_banco_codigo} · ${rec.cuenta_banco_nombre}${rec.presupuesto_nombre ? ` y presupuesto «${rec.presupuesto_nombre}»` : ''} actualizados.${voucherNote}`
+          : `Cobro a cliente registrado por ${fmtMoney(rec.monto, payingInvoice.moneda)} (${METHOD_LABEL[payMethod]}) en ${rec.cuenta_banco_codigo} · ${rec.cuenta_banco_nombre}.${voucherNote}`,
       );
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'No se pudo registrar el movimiento';
@@ -701,7 +755,7 @@ export function PaymentsPage() {
             onClick={() => openNewOrder(mode)}
           >
             <Icon name="plus" size={16} />
-            {mode === 'compra' ? 'Nueva orden de compra' : 'Nueva venta'}
+            Crear Orden de compra o venta
           </button>
         </div>
       </div>
@@ -886,7 +940,7 @@ export function PaymentsPage() {
               onClick={() => setTab('ordenes')}
             >
               <Icon name="clipboard-check" size={15} />
-              {mode === 'compra' ? 'Órdenes de compra' : 'Órdenes de venta'}
+              Órdenes de Compra y Venta
               <span className="tab-badge">{visibleOrders.length}</span>
             </button>
             <button
@@ -965,15 +1019,11 @@ export function PaymentsPage() {
             <div className="card table-card">
               <div className="table-head">
                 <div>
-                  <h3>
-                    {mode === 'compra'
-                      ? 'Órdenes de compra a proveedores'
-                      : 'Órdenes de venta (como proveedor)'}
-                  </h3>
+                  <h3>Órdenes de Compra y Venta</h3>
                   <p className="card-sub">
                     {mode === 'compra'
-                      ? 'Al recibir y facturar una orden de compra, el inventario aumenta, se abre la CxP y se genera el asiento contable automáticamente.'
-                      : 'Al facturar una orden de venta, se rebaja el inventario, se emite la factura fiscal correlativa y se contabilizan ingresos, CxC y costo de ventas.'}
+                      ? 'Modo Compra activo: al recibir y facturar una orden, el inventario aumenta, se abre la CxP y se genera el asiento contable automáticamente.'
+                      : 'Modo Venta activo: al facturar una orden, se rebaja el inventario, se emite la factura fiscal correlativa y se contabilizan ingresos, CxC y costo de ventas.'}
                   </p>
                 </div>
                 <button
@@ -982,7 +1032,7 @@ export function PaymentsPage() {
                   onClick={() => openNewOrder(mode)}
                 >
                   <Icon name="plus" size={15} />
-                  {mode === 'compra' ? 'Crear orden de compra' : 'Crear orden de venta'}
+                  Crear Orden de compra o venta
                 </button>
               </div>
               <div className="table-scroll">
@@ -1267,9 +1317,10 @@ export function PaymentsPage() {
                         <th>Fecha</th>
                         <th>Operación</th>
                         <th>Factura</th>
-                        <th>Contraparte</th>
-                        <th>Cuenta afectada</th>
+                        <th>Proveedor / Cliente</th>
+                        <th>Banco / Cuenta</th>
                         <th>Método / Ref.</th>
+                        <th>Comprobante</th>
                         <th className="num">Monto</th>
                       </tr>
                     </thead>
@@ -1287,18 +1338,46 @@ export function PaymentsPage() {
                             </span>
                           </td>
                           <td className="mono">{p.numero_factura}</td>
-                          <td>{p.contraparte_nombre}</td>
                           <td>
-                            <span className="mono">{p.cuenta_banco_codigo}</span> ·{' '}
-                            {p.cuenta_banco_nombre}
+                            <div className="cell-main">
+                              {p.proveedor_nombre || p.contraparte_nombre}
+                            </div>
+                            {p.proveedor_rif && (
+                              <div className="cell-sub mono">{p.proveedor_rif}</div>
+                            )}
+                            {p.proveedor_datos && (
+                              <div className="cell-sub">{p.proveedor_datos}</div>
+                            )}
+                          </td>
+                          <td>
+                            <div className="cell-main">
+                              {p.banco_nombre || p.cuenta_banco_nombre}
+                            </div>
+                            <div className="cell-sub">
+                              <span className="mono">{p.cuenta_banco_codigo}</span> ·{' '}
+                              {p.cuenta_banco_nombre}
+                            </div>
                             {p.presupuesto_nombre && (
                               <div className="cell-sub">Presupuesto: {p.presupuesto_nombre}</div>
                             )}
                           </td>
                           <td>
-                            <div>{METHOD_LABEL[p.metodo]}</div>
+                            <div>{METHOD_LABEL[p.metodo] ?? p.metodo}</div>
                             {p.referencia && (
                               <div className="cell-sub mono">Ref: {p.referencia}</div>
+                            )}
+                          </td>
+                          <td>
+                            {p.tiene_comprobante ? (
+                              <button
+                                type="button"
+                                className="ghost btn-inline"
+                                onClick={() => void openVoucherPreview(p)}
+                              >
+                                <Icon name="eye" size={14} /> Ver soporte
+                              </button>
+                            ) : (
+                              <span className="cell-sub">Sin adjunto</span>
                             )}
                           </td>
                           <td className="num cell-main">{fmtMoney(p.monto, currency)}</td>
@@ -1306,7 +1385,7 @@ export function PaymentsPage() {
                       ))}
                       {visiblePayments.length === 0 && (
                         <tr>
-                          <td colSpan={7} className="empty">
+                          <td colSpan={8} className="empty">
                             Aún no se han registrado pagos ni cobros.
                           </td>
                         </tr>
@@ -1869,6 +1948,7 @@ export function PaymentsPage() {
               ? `Cargar pago · ${payingInvoice.numero_factura}`
               : `Registrar cobro · ${payingInvoice.numero_factura}`
           }
+          wide
           onClose={() => setPayingInvoice(null)}
           footer={
             <>
@@ -1967,11 +2047,17 @@ export function PaymentsPage() {
                 />
               </div>
               <div className="field">
-                <label htmlFor="pay-method">Método</label>
+                <label htmlFor="pay-method">Método de pago *</label>
                 <select
                   id="pay-method"
                   value={payMethod}
-                  onChange={(e) => setPayMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    const next = e.target.value as PaymentMethod;
+                    setPayMethod(next);
+                    if (next === 'binance') setPayBankName('Binance');
+                    else if (next === 'zelle') setPayBankName('Zelle');
+                    else if (next === 'efectivo') setPayBankName('Caja / Efectivo');
+                  }}
                 >
                   {(Object.keys(METHOD_LABEL) as PaymentMethod[]).map((m) => (
                     <option key={m} value={m}>
@@ -1984,16 +2070,61 @@ export function PaymentsPage() {
 
             <div className="form-row">
               <div className="field">
-                <label htmlFor="pay-ref">Referencia / comprobante</label>
+                <label htmlFor="pay-bank-name">Banco / Plataforma *</label>
+                <input
+                  id="pay-bank-name"
+                  placeholder="Ej. Banesco, Mercantil, BDV, Binance, Zelle…"
+                  value={payBankName}
+                  onChange={(e) => setPayBankName(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pay-ref">Número de referencia</label>
                 <input
                   id="pay-ref"
-                  placeholder="Ej. TRF-884120"
+                  placeholder="Ej. 00482910 / TXID / Ref. Zelle"
                   value={payRef}
                   onChange={(e) => setPayRef(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div className="form-row">
               <div className="field">
-                <label htmlFor="pay-date">Fecha</label>
+                <label htmlFor="pay-prov-name">
+                  {payingInvoice.modo === 'compra' ? 'Nombre del proveedor' : 'Nombre del cliente'}
+                </label>
+                <input
+                  id="pay-prov-name"
+                  value={payProviderName}
+                  onChange={(e) => setPayProviderName(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pay-prov-rif">RIF / Cédula</label>
+                <input
+                  id="pay-prov-rif"
+                  placeholder="Ej. J-40123456-7"
+                  value={payProviderRif}
+                  onChange={(e) => setPayProviderRif(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="form-row">
+              <div className="field">
+                <label htmlFor="pay-prov-datos">
+                  Datos de pago del {payingInvoice.modo === 'compra' ? 'proveedor' : 'cliente'}
+                </label>
+                <input
+                  id="pay-prov-datos"
+                  placeholder="Ej. Teléfono Pago Móvil, correo Zelle/Binance, N.º de cuenta…"
+                  value={payProviderDetails}
+                  onChange={(e) => setPayProviderDetails(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="pay-date">Fecha de pago</label>
                 <input
                   id="pay-date"
                   type="date"
@@ -2004,7 +2135,25 @@ export function PaymentsPage() {
             </div>
 
             <div className="field">
-              <label htmlFor="pay-notes">Notas (opcional)</label>
+              <label htmlFor="pay-voucher">
+                Documento de comprobante de pago (PDF, PNG, JPG)
+              </label>
+              <input
+                id="pay-voucher"
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                onChange={(e) => setPayVoucherFile(e.target.files?.[0] ?? null)}
+              />
+              {payVoucherFile && (
+                <span className="cell-sub">
+                  Archivo seleccionado: <strong>{payVoucherFile.name}</strong> (
+                  {(payVoucherFile.size / 1024).toFixed(1)} KB)
+                </span>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="pay-notes">Notas adicionales (opcional)</label>
               <input
                 id="pay-notes"
                 placeholder="Detalle del pago o abono…"
@@ -2035,6 +2184,45 @@ export function PaymentsPage() {
           dynamicFields={fiscalConfig?.campos_dinamicos ?? []}
           onClose={() => setViewingInvoice(null)}
         />
+      )}
+
+      {viewingVoucher && (
+        <Modal
+          kicker="Soporte de pago"
+          title={viewingVoucher.title}
+          wide
+          onClose={closeVoucherPreview}
+          footer={
+            <>
+              <a
+                href={viewingVoucher.url}
+                download={viewingVoucher.fileName}
+                className="ghost btn-inline"
+              >
+                <Icon name="download" size={15} /> Descargar comprobante
+              </a>
+              <button type="button" className="primary" onClick={closeVoucherPreview}>
+                Cerrar
+              </button>
+            </>
+          }
+        >
+          {viewingVoucher.mime.startsWith('image/') ? (
+            <div style={{ textAlign: 'center' }}>
+              <img
+                src={viewingVoucher.url}
+                alt={viewingVoucher.fileName}
+                style={{ maxWidth: '100%', maxHeight: '70vh', borderRadius: 8 }}
+              />
+            </div>
+          ) : (
+            <iframe
+              title={viewingVoucher.fileName}
+              src={viewingVoucher.url}
+              style={{ width: '100%', height: '70vh', border: '1px solid var(--line)', borderRadius: 8 }}
+            />
+          )}
+        </Modal>
       )}
     </div>
   );

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost } from '../../core/api';
 import { can, useAuth } from '../../core/auth';
 import { formatDateTime } from '../../core/taxonomy';
+import { BRANCH_TYPE_LABEL, type Branch } from '../../core/treasury';
 import { toast } from '../../core/toast';
 import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
@@ -37,6 +38,12 @@ type UserItem = {
   active: boolean;
   must_change_password: boolean;
   role_ids: string[];
+  sucursal_id?: string | null;
+  sucursal_codigo?: string | null;
+  sucursal_nombre?: string | null;
+  sucursal_tipo?: string | null;
+  sucursal_empresa_id?: string | null;
+  sucursal_empresa_nombre?: string | null;
   is_super_admin: boolean;
   is_locked: boolean;
   failed_login_attempts: number;
@@ -94,6 +101,7 @@ export function UsersPage() {
 
   const [users, setUsers] = useState<UserItem[]>([]);
   const [roles, setRoles] = useState<RoleItem[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [catalog, setCatalog] = useState<CatalogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -103,6 +111,7 @@ export function UsersPage() {
     'todos',
   );
   const [roleFilter, setRoleFilter] = useState<string>('todos');
+  const [branchFilter, setBranchFilter] = useState<string>('todos');
 
   // Modal: Crear / Editar usuario
   const [modalOpen, setModalOpen] = useState(false);
@@ -112,6 +121,7 @@ export function UsersPage() {
   const [password, setPassword] = useState('');
   const [showPwd, setShowPwd] = useState(false);
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('');
   const [active, setActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -129,14 +139,16 @@ export function UsersPage() {
     setLoading(true);
     setError(null);
     try {
-      const [u, r, c] = await Promise.all([
+      const [u, r, c, b] = await Promise.all([
         apiGet<UserItem[]>('/users'),
         apiGet<RoleItem[]>('/rbac/roles').catch(() => [] as RoleItem[]),
         apiGet<CatalogEntry[]>('/rbac/catalog').catch(() => [] as CatalogEntry[]),
+        apiGet<Branch[]>('/treasury/branches?all_companies=true').catch(() => [] as Branch[]),
       ]);
       setUsers(u);
       setRoles(r);
       setCatalog(c);
+      setBranches(b);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'No se pudieron cargar los usuarios');
     } finally {
@@ -161,14 +173,19 @@ export function UsersPage() {
       if (statusFilter === 'inactivos' && u.active) return false;
       if (statusFilter === 'bloqueados' && !u.is_locked) return false;
       if (roleFilter !== 'todos' && !u.role_ids.includes(roleFilter)) return false;
+      if (branchFilter === '__none__' && u.sucursal_id) return false;
+      if (branchFilter !== 'todos' && branchFilter !== '__none__' && u.sucursal_id !== branchFilter)
+        return false;
       if (!q) return true;
       return (
         u.full_name.toLowerCase().includes(q) ||
         u.email.toLowerCase().includes(q) ||
+        (u.sucursal_nombre ?? '').toLowerCase().includes(q) ||
+        (u.sucursal_codigo ?? '').toLowerCase().includes(q) ||
         u.role_ids.some((rid) => roleById.get(rid)?.name.toLowerCase().includes(q))
       );
     });
-  }, [users, query, statusFilter, roleFilter, roleById]);
+  }, [users, query, statusFilter, roleFilter, branchFilter, roleById]);
 
   const stats = useMemo(() => {
     const activeCount = users.filter((u) => u.active).length;
@@ -209,6 +226,7 @@ export function UsersPage() {
     setPassword('');
     setShowPwd(false);
     setSelectedRoleIds([]);
+    setSelectedBranchId('');
     setActive(true);
     setFormError(null);
     setModalOpen(true);
@@ -221,6 +239,7 @@ export function UsersPage() {
     setPassword('');
     setShowPwd(false);
     setSelectedRoleIds(u.role_ids);
+    setSelectedBranchId(u.sucursal_id ?? '');
     setActive(u.active);
     setFormError(null);
     setModalOpen(true);
@@ -258,6 +277,7 @@ export function UsersPage() {
           full_name: cleanName,
           active,
           role_ids: selectedRoleIds,
+          sucursal_id: selectedBranchId || null,
         });
         setUsers((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
         toast.success(`Usuario «${updated.full_name}» actualizado correctamente.`);
@@ -267,6 +287,7 @@ export function UsersPage() {
           full_name: cleanName,
           password,
           role_ids: selectedRoleIds,
+          sucursal_id: selectedBranchId || null,
         });
         setUsers((prev) => [...prev, created].sort((a, b) => a.full_name.localeCompare(b.full_name)));
         toast.success(
@@ -475,6 +496,21 @@ export function UsersPage() {
                 </option>
               ))}
             </select>
+            {branches.length > 0 && (
+              <select
+                aria-label="Filtrar por sucursal o tienda"
+                value={branchFilter}
+                onChange={(e) => setBranchFilter(e.target.value)}
+              >
+                <option value="todos">Todas las sucursales</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.codigo} · {b.nombre}
+                  </option>
+                ))}
+                <option value="__none__">Sin sucursal fija</option>
+              </select>
+            )}
           </div>
         </div>
 
@@ -488,6 +524,7 @@ export function UsersPage() {
               <thead>
                 <tr>
                   <th>Usuario</th>
+                  <th>Sucursal / Tienda</th>
                   <th>Roles asignados</th>
                   <th>Estado y seguridad</th>
                   <th>Último acceso</th>
@@ -506,6 +543,20 @@ export function UsersPage() {
                           {isSelf && <span className="pill progress subtle">Tú</span>}
                         </div>
                         <div className="cell-sub mono">{u.email}</div>
+                      </td>
+                      <td>
+                        {u.sucursal_nombre ? (
+                          <div>
+                            <div className="cell-main">
+                              <span className="mono">{u.sucursal_codigo}</span> · {u.sucursal_nombre}
+                            </div>
+                            {u.sucursal_empresa_nombre && (
+                              <div className="cell-sub">{u.sucursal_empresa_nombre}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="cell-sub">Acceso general</span>
+                        )}
                       </td>
                       <td>
                         <div className="actions" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -593,7 +644,7 @@ export function UsersPage() {
                 })}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="empty">
+                    <td colSpan={6} className="empty">
                       No se encontraron usuarios con los filtros seleccionados.
                     </td>
                   </tr>
@@ -706,6 +757,48 @@ export function UsersPage() {
                 </div>
               </div>
             )}
+
+            <div className="field">
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 4,
+                }}
+              >
+                <label htmlFor="usr-branch" style={{ margin: 0 }}>
+                  Perfil de Sucursal / Tienda
+                </label>
+                <Link
+                  to="/branches"
+                  className="link-inline"
+                  style={{ fontSize: 'var(--fs-secondary)' }}
+                >
+                  Gestionar sucursales / tiendas →
+                </Link>
+              </div>
+              <select
+                id="usr-branch"
+                aria-label="Perfil de Sucursal / Tienda"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+              >
+                <option value="">Acceso general (sin sucursal o tienda fija)</option>
+                {branches
+                  .filter((b) => b.activa || b.id === selectedBranchId)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.empresa_nombre ? `${b.empresa_nombre} · ` : ''}
+                      {b.codigo} · {b.nombre} ({BRANCH_TYPE_LABEL[b.tipo] ?? b.tipo})
+                    </option>
+                  ))}
+              </select>
+              <span className="cell-sub">
+                Asocia al usuario a una sucursal o tienda específica de la empresa; sus permisos
+                efectivos se definen según el rol seleccionado abajo.
+              </span>
+            </div>
 
             <div className="field">
               <label>Roles y permisos asignados</label>

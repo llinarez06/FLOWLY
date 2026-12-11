@@ -6,7 +6,17 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Source = Literal["casos", "documentos", "tareas"]
+Source = Literal[
+    "casos",
+    "documentos",
+    "tareas",
+    "tesoreria_ordenes",
+    "tesoreria_facturas",
+    "tesoreria_pagos",
+    "tesoreria_inventario",
+    "tesoreria_bancos",
+    "tesoreria_entregas",
+]
 
 
 class ReportFilter(BaseModel):

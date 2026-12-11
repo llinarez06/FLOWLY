@@ -17,12 +17,21 @@ import { Icon } from '../../components/Icon';
 const SOURCES: {
   key: ReportSource;
   label: string;
-  icon: 'folder' | 'file-text' | 'list-checks';
+  group: 'documental' | 'tesoreria';
+  icon: 'folder' | 'file-text' | 'list-checks' | 'banknote' | 'database' | 'arrow-left-right';
 }[] = [
-  { key: 'casos', label: 'Expedientes', icon: 'folder' },
-  { key: 'documentos', label: 'Documentos', icon: 'file-text' },
-  { key: 'tareas', label: 'Tareas', icon: 'list-checks' },
+  { key: 'casos', label: 'Expedientes', group: 'documental', icon: 'folder' },
+  { key: 'documentos', label: 'Documentos', group: 'documental', icon: 'file-text' },
+  { key: 'tareas', label: 'Tareas', group: 'documental', icon: 'list-checks' },
+  { key: 'tesoreria_ordenes', label: 'Órdenes (C/V)', group: 'tesoreria', icon: 'arrow-left-right' },
+  { key: 'tesoreria_facturas', label: 'Facturas CxP/CxC', group: 'tesoreria', icon: 'file-text' },
+  { key: 'tesoreria_pagos', label: 'Pagos y cobros', group: 'tesoreria', icon: 'banknote' },
+  { key: 'tesoreria_inventario', label: 'Inventario', group: 'tesoreria', icon: 'database' },
+  { key: 'tesoreria_bancos', label: 'Mov. bancarios', group: 'tesoreria', icon: 'banknote' },
+  { key: 'tesoreria_entregas', label: 'Notas de entrega', group: 'tesoreria', icon: 'folder' },
 ];
+
+const isTreasurySource = (src: ReportSource) => src.startsWith('tesoreria_');
 
 const OPERATOR_LABEL: Record<string, string> = {
   eq: 'es igual a',
@@ -102,7 +111,7 @@ export function ReportBuilder() {
   }, []);
 
   useEffect(() => {
-    const q = definicionId ? `&definicion_caso_id=${definicionId}` : '';
+    const q = definicionId && !isTreasurySource(fuente) ? `&definicion_caso_id=${definicionId}` : '';
     apiGet<{ campos: ReportField[]; operadores: Record<string, string[]> }>(
       `/reports/fields?fuente=${fuente}${q}`,
     )
@@ -124,7 +133,7 @@ export function ReportBuilder() {
   const payload = useCallback(
     () => ({
       fuente,
-      definicion_caso_id: definicionId || null,
+      definicion_caso_id: isTreasurySource(fuente) ? null : definicionId || null,
       config: {
         ...config,
         filtros: config.filtros.filter((f) => f.campo),
@@ -148,20 +157,21 @@ export function ReportBuilder() {
     }
   }
 
-  async function exportCsv() {
+  async function exportReport(formato: 'csv' | 'xlsx' | 'pdf') {
     setError(null);
     try {
       const name = (nombre || current?.nombre || `reporte_${fuente}`).trim();
       const blob = await downloadPost(
-        `/reports/export?nombre=${encodeURIComponent(name)}`,
+        `/reports/export?nombre=${encodeURIComponent(name)}&formato=${formato}`,
         payload(),
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${name}.csv`;
+      a.download = `${name}.${formato}`;
       a.click();
       URL.revokeObjectURL(url);
+      toast.success(`Reporte exportado en formato ${formato.toUpperCase()}.`);
     } catch (err) {
       setError(errorText(err));
     }
@@ -278,10 +288,25 @@ export function ReportBuilder() {
       <div className="stack">
         <div className="card">
           <div className="builder-row first">
-            <div>
-              <span className="field-label">Fuente de datos</span>
-              <div className="segmented scroll" role="tablist">
-                {SOURCES.map((s) => (
+            <div style={{ gridColumn: '1 / -1' }}>
+              <span className="field-label">Fuente de datos · Gestión documental</span>
+              <div className="segmented scroll" role="tablist" aria-label="Fuentes documentales">
+                {SOURCES.filter((s) => s.group === 'documental').map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    className={fuente === s.key ? 'on' : ''}
+                    onClick={() => changeSource(s.key)}
+                  >
+                    <Icon name={s.icon} size={14} /> {s.label}
+                  </button>
+                ))}
+              </div>
+              <span className="field-label" style={{ marginTop: 10 }}>
+                Fuente de datos · Pagos y tesorería
+              </span>
+              <div className="segmented scroll" role="tablist" aria-label="Fuentes de Pagos y tesorería">
+                {SOURCES.filter((s) => s.group === 'tesoreria').map((s) => (
                   <button
                     key={s.key}
                     type="button"
@@ -293,30 +318,36 @@ export function ReportBuilder() {
                 ))}
               </div>
             </div>
-            <div>
-              <label htmlFor="rb-def">Definición de caso</label>
-              <select
-                id="rb-def"
-                value={definicionId}
-                onChange={(e) => {
-                  setDefinicionId(e.target.value);
-                  setConfig(emptyConfig());
-                }}
-              >
-                <option value="">Todas las definiciones</option>
-                {definitions.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.nombre}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {!isTreasurySource(fuente) && (
+              <div>
+                <label htmlFor="rb-def">Definición de caso</label>
+                <select
+                  id="rb-def"
+                  value={definicionId}
+                  onChange={(e) => {
+                    setDefinicionId(e.target.value);
+                    setConfig(emptyConfig());
+                  }}
+                >
+                  <option value="">Todas las definiciones</option>
+                  {definitions.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.nombre}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div>
               <label htmlFor="rb-name">Nombre del reporte</label>
               <input
                 id="rb-name"
                 value={nombre}
-                placeholder="Ej. Proveedores con crédito alto"
+                placeholder={
+                  isTreasurySource(fuente)
+                    ? 'Ej. Inventario valorado por almacén'
+                    : 'Ej. Proveedores con crédito alto'
+                }
                 onChange={(e) => setNombre(e.target.value)}
               />
             </div>
@@ -575,9 +606,19 @@ export function ReportBuilder() {
                 <Icon name="play" size={14} /> {running ? 'Ejecutando…' : 'Ejecutar'}
               </span>
             </button>
-            <button onClick={() => void exportCsv()}>
+            <button onClick={() => void exportReport('csv')}>
               <span className="btn-inline">
-                <Icon name="download" size={15} /> Exportar CSV
+                <Icon name="download" size={15} /> CSV
+              </span>
+            </button>
+            <button onClick={() => void exportReport('xlsx')}>
+              <span className="btn-inline">
+                <Icon name="table" size={15} /> Excel
+              </span>
+            </button>
+            <button onClick={() => void exportReport('pdf')}>
+              <span className="btn-inline">
+                <Icon name="file-text" size={15} /> PDF
               </span>
             </button>
             <span className="spacer" />

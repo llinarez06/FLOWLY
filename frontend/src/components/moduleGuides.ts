@@ -335,7 +335,7 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
       {
         icon: 'table',
         title: '2. Crea un reporte personalizado',
-        body: 'En el constructor elige la fuente de datos (Casos, Documentos o Tareas), selecciona columnas, agrega filtros y define el orden.',
+        body: 'En el constructor elige la fuente de datos documental (Expedientes, Documentos, Tareas) o de Pagos y tesorería (Órdenes, Facturas CxP/CxC, Pagos, Inventario, Bancos o Notas de entrega), selecciona columnas y filtros.',
       },
       {
         icon: 'save',
@@ -344,8 +344,8 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
       },
       {
         icon: 'download',
-        title: '4. Exporta a CSV / Excel',
-        body: 'Pulsa «Exportar CSV» para descargar el resultado listo para abrir en Excel con tildes y formato UTF-8.',
+        title: '4. Exporta a CSV, Excel o PDF',
+        body: 'Descarga el reporte construido en CSV, libro Excel (.xlsx) o documento PDF listo para compartir.',
       },
     ],
     actions: [
@@ -736,6 +736,50 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
     ],
   },
 
+  branches: {
+    id: 'branches',
+    title: 'Sucursales y tiendas',
+    icon: 'building-2',
+    summary:
+      'Registra las sucursales, tiendas y puntos de venta de cada empresa y asígnalas al perfil de los usuarios.',
+    purpose:
+      'Permite estructurar las sedes físicas o comerciales de cada empresa de tu organización, vincular usuarios con perfil de Sucursal/Tienda y controlar sus permisos desde Roles y permisos.',
+    steps: [
+      {
+        icon: 'plus',
+        title: '1. Crea una sucursal o tienda',
+        body: 'Pulsa «Nueva sucursal / tienda», selecciona la empresa, indica el código, tipo (Sucursal, Tienda o Punto de venta), ubicación, responsable y teléfono.',
+      },
+      {
+        icon: 'shield-check',
+        title: '2. Define permisos en Roles y permisos',
+        body: 'En Roles y permisos puedes usar la plantilla «Perfil Sucursal / Tienda» o personalizar exactamente qué módulos y acciones tendrá el usuario.',
+      },
+      {
+        icon: 'users',
+        title: '3. Asigna la sucursal al usuario',
+        body: 'Desde Usuarios, al crear o editar una cuenta selecciona su Perfil de Sucursal / Tienda junto con su rol.',
+      },
+      {
+        icon: 'filter',
+        title: '4. Administra por empresa y estado',
+        body: 'Filtra el directorio por empresa, tipo o búsqueda, y activa o desactiva sedes sin perder el historial.',
+      },
+    ],
+    actions: [
+      'Registrar sucursales, tiendas y puntos de venta por empresa',
+      'Asignar perfil de sucursal/tienda al crear usuarios',
+      'Controlar permisos por módulo desde Roles y permisos',
+      'Filtrar por empresa, tipo o ubicación',
+    ],
+    tip: 'Cada empresa de tu organización mantiene sus propias sucursales y tiendas separadas. Un usuario sin sucursal fija mantiene acceso general según su rol.',
+    related: [
+      { to: '/users', label: 'Usuarios' },
+      { to: '/rbac/roles', label: 'Roles y permisos' },
+      { to: '/companies', label: 'Empresas' },
+    ],
+  },
+
   dictionaries: {
     id: 'dictionaries',
     title: 'Diccionarios documentales',
@@ -788,6 +832,7 @@ export function getModuleGuide(pathname: string): ModuleGuideEntry {
   if (pathname.startsWith('/audit')) return GUIDES.audit;
   if (pathname.startsWith('/payments')) return GUIDES.payments;
   if (pathname.startsWith('/companies')) return GUIDES.companies;
+  if (pathname.startsWith('/branches')) return GUIDES.branches;
   if (pathname.startsWith('/warehouses')) return GUIDES.warehouses;
   if (pathname.startsWith('/tenants')) return GUIDES.tenants;
   if (pathname.startsWith('/users')) return GUIDES.users;

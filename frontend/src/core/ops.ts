@@ -136,7 +136,16 @@ export type ReportConfig = {
   agrupar_por?: string | null;
   agregacion?: { tipo: string; campo?: string | null } | null;
 };
-export type ReportSource = 'casos' | 'documentos' | 'tareas';
+export type ReportSource =
+  | 'casos'
+  | 'documentos'
+  | 'tareas'
+  | 'tesoreria_ordenes'
+  | 'tesoreria_facturas'
+  | 'tesoreria_pagos'
+  | 'tesoreria_inventario'
+  | 'tesoreria_bancos'
+  | 'tesoreria_entregas';
 export type ReportResult = {
   modo: 'detalle' | 'agrupado';
   columnas: { id: string; etiqueta: string; tipo: FieldType }[];

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ApiError, apiGet, apiPost } from '../../core/api';
+import { ApiError, apiGet, apiPost, download } from '../../core/api';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case, type CaseDefinition } from '../../core/taxonomy';
@@ -122,11 +122,40 @@ export function PaymentsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNoticeState] = useState<string | null>(null);
+  const [exportScope, setExportScope] = useState<'actual' | 'resumen'>('actual');
+  const [exportingFmt, setExportingFmt] = useState<'xlsx' | 'pdf' | null>(null);
 
   const setNotice = useCallback((msg: string | null) => {
     setNoticeState(msg);
     if (msg) toast.success(msg);
   }, []);
+
+  async function handleExportTreasury(fmt: 'xlsx' | 'pdf') {
+    setExportingFmt(fmt);
+    setError(null);
+    try {
+      const section = exportScope === 'resumen' ? 'resumen' : tab;
+      const params = new URLSearchParams({ section, format: fmt });
+      if (selectedCompanyId) params.set('empresa_id', selectedCompanyId);
+      const blob = await download(`/treasury/export?${params.toString()}`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const compSlug = (activeCompany?.nombre ?? 'empresa').replace(/[^\w-]+/g, '_').slice(0, 32);
+      a.download = `tesoreria_${section}_${compSlug}.${fmt}`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(
+        `Archivo ${fmt.toUpperCase()} generado (${exportScope === 'resumen' ? 'Resumen integral' : `sección ${tab}`}).`,
+      );
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : `No se pudo exportar a ${fmt.toUpperCase()}`;
+      setError(msg);
+      toast.error(msg, 'Error al exportar');
+    } finally {
+      setExportingFmt(null);
+    }
+  }
 
   // Modal: Nueva orden (compra / venta)
   const [orderOpen, setOrderOpen] = useState(false);
@@ -713,14 +742,40 @@ export function PaymentsPage() {
               </div>
             )}
           </div>
-          <div className="company-bar-actions">
+          <div className="company-bar-actions table-tools">
             {switchingCompany && (
               <span className="cell-sub">
                 <Icon name="loader" size={14} /> Cambiando…
               </span>
             )}
+            <select
+              aria-label="Alcance de exportación"
+              value={exportScope}
+              onChange={(e) => setExportScope(e.target.value as 'actual' | 'resumen')}
+            >
+              <option value="actual">Exportar vista actual</option>
+              <option value="resumen">Resumen integral (todo)</option>
+            </select>
+            <button
+              type="button"
+              className="ghost btn-inline"
+              disabled={exportingFmt !== null}
+              onClick={() => void handleExportTreasury('xlsx')}
+            >
+              <Icon name={exportingFmt === 'xlsx' ? 'loader' : 'table'} size={15} />
+              Excel
+            </button>
+            <button
+              type="button"
+              className="ghost btn-inline"
+              disabled={exportingFmt !== null}
+              onClick={() => void handleExportTreasury('pdf')}
+            >
+              <Icon name={exportingFmt === 'pdf' ? 'loader' : 'file-text'} size={15} />
+              PDF
+            </button>
             <Link to="/companies" className="ghost btn-inline">
-              <Icon name="sliders-horizontal" size={15} /> Configurar empresas
+              <Icon name="sliders-horizontal" size={15} /> Empresas
             </Link>
           </div>
         </div>

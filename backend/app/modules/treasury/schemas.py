@@ -154,6 +154,45 @@ class WarehouseRead(BaseModel):
     updated_at: datetime
 
 
+# --- Sucursales y tiendas ----------------------------------------------------
+BranchType = Literal["sucursal", "tienda", "punto_venta"]
+
+
+class BranchCreate(BaseModel):
+    codigo: str = Field(min_length=1, max_length=32)
+    nombre: str = Field(min_length=2, max_length=160)
+    tipo: BranchType = "sucursal"
+    ubicacion: str = Field(min_length=2, max_length=500)
+    telefono: str = Field(default="", max_length=64)
+    responsable: str = Field(default="", max_length=160)
+    activa: bool = True
+
+
+class BranchUpdate(BaseModel):
+    nombre: str | None = Field(default=None, min_length=2, max_length=160)
+    tipo: BranchType | None = None
+    ubicacion: str | None = Field(default=None, min_length=2, max_length=500)
+    telefono: str | None = Field(default=None, max_length=64)
+    responsable: str | None = Field(default=None, max_length=160)
+    activa: bool | None = None
+
+
+class BranchRead(BaseModel):
+    id: UUID
+    empresa_id: UUID
+    empresa_nombre: str
+    codigo: str
+    nombre: str
+    tipo: str
+    ubicacion: str
+    telefono: str
+    responsable: str
+    activa: bool
+    usuarios_count: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
 # --- Inventario --------------------------------------------------------------
 class ProductCreate(BaseModel):
     sku: str = Field(min_length=1, max_length=64)

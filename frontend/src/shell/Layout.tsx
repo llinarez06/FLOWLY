@@ -46,6 +46,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/tenants', icon: 'building-2', label: 'Organizaciones', ready: true, platformOnly: true },
       { to: '/companies', icon: 'building-2', label: 'Empresas', ready: true, module: 'pagos' },
+      { to: '/branches', icon: 'building-2', label: 'Sucursales / Tiendas', ready: true, module: 'sucursales' },
       { to: '/warehouses', icon: 'database', label: 'Almacenes', ready: true, module: 'pagos' },
       { to: '/users', icon: 'users', label: 'Usuarios', ready: true, module: 'usuarios' },
       { to: '/rbac/roles', icon: 'shield-check', label: 'Roles y permisos', ready: true, module: 'rbac' },

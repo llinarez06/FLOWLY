@@ -161,6 +161,53 @@ export function RoleEditor() {
     setSelected({ ...selected, permissions: { ...selected.permissions, modulos } });
   }
 
+  async function createBranchProfileTemplate() {
+    if (!canCreate) return;
+    setError(null);
+    const existing = roles.find((r) => r.name.toLowerCase() === 'perfil sucursal / tienda');
+    if (existing) {
+      setSelected(existing);
+      toast.success('El rol «Perfil Sucursal / Tienda» ya existe y fue seleccionado para editar.');
+      return;
+    }
+    try {
+      const created = await apiPost<Role>('/rbac/roles', {
+        name: 'Perfil Sucursal / Tienda',
+        description:
+          'Perfil operativo para personal asignado a una sucursal o tienda. Ajusta los permisos según cada sede.',
+      });
+      const defaultModulos: Record<string, Record<string, boolean>> = {
+        entidades: { leer: true, crear: true },
+        documentos: { leer: true, crear: true, descargar: true },
+        tareas: { leer: true, editar: true },
+        pagos: { leer: true, crear: true },
+        sucursales: { leer: true },
+      };
+      // Respeta la regla anti-escalada filtrando solo los permisos que posee el actor actual.
+      const filteredModulos: Record<string, Record<string, boolean>> = {};
+      for (const [mod, acts] of Object.entries(defaultModulos)) {
+        const allowed: Record<string, boolean> = {};
+        for (const [act, enabled] of Object.entries(acts)) {
+          if (enabled && can(me, mod, act)) allowed[act] = true;
+        }
+        if (Object.keys(allowed).length > 0) filteredModulos[mod] = allowed;
+      }
+      const updated = await apiPut<Role>(`/rbac/roles/${created.id}/permissions`, {
+        ...emptyPerms(),
+        modulos: filteredModulos,
+      });
+      await reload();
+      setSelected(updated);
+      toast.success(
+        'Rol «Perfil Sucursal / Tienda» creado con permisos base. Ajusta las casillas a tu medida.',
+      );
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : String(err);
+      setError(msg);
+      toast.error(msg, 'Error al crear perfil de sucursal');
+    }
+  }
+
   async function save() {
     if (!selected) return;
     setSaving(true);
@@ -212,6 +259,18 @@ export function RoleEditor() {
           </p>
         </div>
         <div className="actions-row">
+          {canCreate && (
+            <button
+              type="button"
+              className="ghost btn-inline"
+              onClick={() => void createBranchProfileTemplate()}
+            >
+              <Icon name="sparkles" size={15} /> Plantilla Perfil Sucursal / Tienda
+            </button>
+          )}
+          <Link to="/branches" className="ghost btn-inline">
+            <Icon name="building-2" size={15} /> Sucursales / Tiendas
+          </Link>
           <Link to="/users" className="ghost btn-inline">
             <Icon name="users" size={16} /> Gestionar usuarios
           </Link>

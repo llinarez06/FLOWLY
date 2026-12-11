@@ -37,6 +37,12 @@ class CurrentUser:
     full_name: str
     role_ids: list[UUID]
     is_super_admin: bool
+    sucursal_id: UUID | None = None
+    sucursal_codigo: str | None = None
+    sucursal_nombre: str | None = None
+    sucursal_tipo: str | None = None
+    sucursal_empresa_id: UUID | None = None
+    sucursal_empresa_nombre: str | None = None
 
 
 def get_db() -> Iterator[Session]:
@@ -118,6 +124,12 @@ def get_current_user(
         full_name=user.full_name,
         role_ids=[r.id for r in user.roles],
         is_super_admin=any(r.is_system and r.name == "super_admin" for r in user.roles),
+        sucursal_id=user.sucursal_id,
+        sucursal_codigo=user.sucursal_codigo,
+        sucursal_nombre=user.sucursal_nombre,
+        sucursal_tipo=user.sucursal_tipo,
+        sucursal_empresa_id=user.sucursal_empresa_id,
+        sucursal_empresa_nombre=user.sucursal_empresa_nombre,
     )
 
 
@@ -166,5 +178,25 @@ def require_permission(module: str, action: str) -> Callable[..., CurrentUser]:
                 detail=f"Falta permiso: {module}.{action}",
             )
         return current
+
+    return _dep
+
+
+def require_any_permission(*pairs: tuple[str, str]) -> Callable[..., CurrentUser]:
+    """Dependency factory: allow access if the user has ANY of the (module, action) pairs."""
+
+    def _dep(
+        current: CurrentUser = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> CurrentUser:
+        if current.is_super_admin:
+            return current
+        if any(has_permission(db, current.role_ids, m, a) for m, a in pairs):
+            return current
+        needed = " o ".join(f"{m}.{a}" for m, a in pairs)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Falta permiso: {needed}",
+        )
 
     return _dep

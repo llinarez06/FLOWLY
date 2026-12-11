@@ -43,6 +43,7 @@ def create_user(
         full_name=payload.full_name,
         password=payload.password,
         role_ids=payload.role_ids,
+        sucursal_id=payload.sucursal_id,
         actor=current,
     )
 
@@ -71,6 +72,8 @@ def update_user(
         active=payload.active,
         role_ids=payload.role_ids,
         password=payload.password,
+        sucursal_id=payload.sucursal_id,
+        update_sucursal="sucursal_id" in payload.model_fields_set,
         actor=current,
     )
 

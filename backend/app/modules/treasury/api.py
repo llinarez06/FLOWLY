@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import CurrentUser, get_db, require_permission
-from app.modules.treasury import service
+from app.core.deps import CurrentUser, get_db, require_any_permission, require_permission
+from app.modules.treasury import export_service, service
 from app.modules.treasury.models import (
     DeliveryNote,
     FiscalConfig,
@@ -29,6 +29,9 @@ from app.modules.treasury.schemas import (
     BankAccountUpdate,
     BankMovementCreate,
     BankMovementRead,
+    BranchCreate,
+    BranchRead,
+    BranchUpdate,
     CompanyCreate,
     CompanyRead,
     CompanyUpdate,
@@ -70,6 +73,31 @@ def summary(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return service.get_summary(db, current.tenant_id, empresa_id=empresa_id)
+
+
+@router.get("/export")
+def export_treasury_data(
+    section: export_service.ExportSection = Query(default="resumen"),
+    fmt: Literal["xlsx", "pdf"] = Query(default="xlsx", alias="format"),
+    empresa_id: UUID | None = Query(default=None),
+    modo: Literal["compra", "venta"] | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    db: Session = Depends(get_db),
+) -> Response:
+    data, mime, filename = export_service.export_treasury(
+        db,
+        current.tenant_id,
+        current,
+        section=section,
+        fmt=fmt,
+        empresa_id=empresa_id,
+        modo=modo,
+    )
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 # --- Plan de cuentas ---------------------------------------------------------
@@ -175,6 +203,45 @@ def update_warehouse(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return service.update_warehouse(db, current.tenant_id, warehouse_id, payload, current)
+
+
+# --- Sucursales y tiendas ----------------------------------------------------
+@router.get("/branches", response_model=list[BranchRead])
+def list_branches(
+    empresa_id: UUID | None = Query(default=None),
+    all_companies: bool = Query(default=False),
+    current: CurrentUser = Depends(
+        require_any_permission(("sucursales", "leer"), ("usuarios", "leer"), ("pagos", "leer"))
+    ),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_branches(
+        db, current.tenant_id, empresa_id=empresa_id, all_companies=all_companies
+    )
+
+
+@router.post("/branches", response_model=BranchRead, status_code=status.HTTP_201_CREATED)
+def create_branch(
+    payload: BranchCreate,
+    empresa_id: UUID | None = Query(default=None),
+    current: CurrentUser = Depends(
+        require_any_permission(("sucursales", "crear"), ("pagos", "crear"))
+    ),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_branch(db, current.tenant_id, payload, current, empresa_id=empresa_id)
+
+
+@router.patch("/branches/{branch_id}", response_model=BranchRead)
+def update_branch(
+    branch_id: UUID,
+    payload: BranchUpdate,
+    current: CurrentUser = Depends(
+        require_any_permission(("sucursales", "editar"), ("pagos", "editar"))
+    ),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.update_branch(db, current.tenant_id, branch_id, payload, current)
 
 
 # --- Inventario --------------------------------------------------------------

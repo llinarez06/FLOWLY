@@ -13,6 +13,7 @@ from typing import Protocol
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -106,6 +107,22 @@ def get_with_roles(db: Session, user_id: UUID) -> User | None:
     return repo.get_user_with_roles(db, user_id)
 
 
+def _resolve_branch(db: Session, tenant_id: UUID, sucursal_id: UUID | None) -> UUID | None:
+    if sucursal_id is None:
+        return None
+    from app.modules.treasury.models import Branch
+
+    branch = db.execute(
+        select(Branch).where(Branch.tenant_id == tenant_id, Branch.id == sucursal_id)
+    ).unique().scalar_one_or_none()
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="La sucursal o tienda seleccionada no existe en esta organización",
+        )
+    return branch.id
+
+
 def create_user(
     db: Session,
     *,
@@ -114,6 +131,7 @@ def create_user(
     full_name: str,
     password: str,
     role_ids: list[UUID] | None = None,
+    sucursal_id: UUID | None = None,
     actor: UserActor | None = None,
     commit: bool = True,
 ) -> User:
@@ -124,6 +142,7 @@ def create_user(
     roles = resolve_tenant_roles(db, tenant_id, role_ids or [])
     if actor is not None:
         assert_can_assign_roles(db, actor, roles)
+    resolved_branch = _resolve_branch(db, tenant_id, sucursal_id)
     user = repo.create(
         db,
         tenant_id=tenant_id,
@@ -131,6 +150,7 @@ def create_user(
         password_hash=hash_password(password),
         full_name=clean_name,
         must_change_password=True,
+        sucursal_id=resolved_branch,
     )
     for role in roles:
         assign_role(db, user.id, role.id)
@@ -142,7 +162,10 @@ def create_user(
             "usuario",
             entidad_id=user.id,
             descripcion=f"Creó el usuario {user.full_name} ({user.email})",
-            detalles={"roles": [r.name for r in roles]},
+            detalles={
+                "roles": [r.name for r in roles],
+                "sucursal_id": str(resolved_branch) if resolved_branch else None,
+            },
         )
     if not commit:
         db.flush()
@@ -167,6 +190,8 @@ def update_user(
     active: bool | None,
     role_ids: list[UUID] | None,
     password: str | None,
+    sucursal_id: UUID | None = None,
+    update_sucursal: bool = False,
     actor: UserActor | None = None,
 ) -> User:
     _ensure_can_manage_target(actor, user)
@@ -207,6 +232,12 @@ def update_user(
         for role in new_roles:
             assign_role(db, user.id, role.id)
         changes.append("roles")
+
+    if update_sucursal:
+        resolved_branch = _resolve_branch(db, user.tenant_id, sucursal_id)
+        if user.sucursal_id != resolved_branch:
+            user.sucursal_id = resolved_branch
+            changes.append("sucursal")
 
     if actor is not None and changes:
         audit.record_by(

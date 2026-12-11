@@ -74,6 +74,7 @@ describe('ModuleGuide', () => {
       '/audit',
       '/payments',
       '/companies',
+      '/branches',
       '/warehouses',
       '/tenants',
       '/users',

@@ -37,6 +37,12 @@ export type Me = {
   role_ids: string[];
   is_super_admin: boolean;
   is_platform_admin?: boolean;
+  sucursal_id?: string | null;
+  sucursal_codigo?: string | null;
+  sucursal_nombre?: string | null;
+  sucursal_tipo?: string | null;
+  sucursal_empresa_id?: string | null;
+  sucursal_empresa_nombre?: string | null;
   permissions?: Record<string, string[]>;
 };
 

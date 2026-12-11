@@ -154,6 +154,7 @@ describe('UsersPage', () => {
         full_name: 'María Pérez',
         password: 'Segura#2026Xy',
         role_ids: ['role-tes'],
+        sucursal_id: null,
       }),
     );
     expect(await screen.findByText(/María Pérez» creado/i)).toBeInTheDocument();

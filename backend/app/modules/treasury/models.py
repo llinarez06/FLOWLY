@@ -188,6 +188,44 @@ class Warehouse(Base):
     )
 
 
+class Branch(Base):
+    """Sucursal, tienda o punto de venta perteneciente a una empresa de la organización."""
+
+    __tablename__ = "tesoreria_sucursales"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "empresa_id", "codigo", name="uq_tesoreria_sucursales_emp_codigo"
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    empresa_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    codigo: Mapped[str] = mapped_column(String(32), nullable=False)
+    nombre: Mapped[str] = mapped_column(String(160), nullable=False)
+    tipo: Mapped[str] = mapped_column(String(24), nullable=False, default="sucursal")
+    ubicacion: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    telefono: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    responsable: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    activa: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    empresa: Mapped[TreasuryCompany | None] = relationship(lazy="joined")
+
+
 class Product(Base):
     __tablename__ = "inventario_productos"
     __table_args__ = (

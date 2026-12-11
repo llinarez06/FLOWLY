@@ -50,6 +50,7 @@ def create(
     password_hash: str,
     full_name: str,
     must_change_password: bool = True,
+    sucursal_id: UUID | None = None,
 ) -> User:
     user = User(
         tenant_id=tenant_id,
@@ -57,6 +58,7 @@ def create(
         password_hash=password_hash,
         full_name=full_name,
         must_change_password=must_change_password,
+        sucursal_id=sucursal_id,
     )
     db.add(user)
     db.flush()

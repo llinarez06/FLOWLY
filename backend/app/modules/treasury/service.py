@@ -31,6 +31,7 @@ from app.modules.treasury.models import (
     AccountingMapping,
     BankAccount,
     BankMovement,
+    Branch,
     DeliveryNote,
     FiscalConfig,
     FiscalInvoice,
@@ -51,6 +52,8 @@ from app.modules.treasury.schemas import (
     BankAccountCreate,
     BankAccountUpdate,
     BankMovementCreate,
+    BranchCreate,
+    BranchUpdate,
     CompanyCreate,
     CompanyUpdate,
     DeliveryNoteCreate,
@@ -1086,6 +1089,165 @@ def update_warehouse(
     )
     return _serialize_warehouse(
         wh, empresa_nombre=company.nombre if company else "", productos_count=count
+    )
+
+
+# --- Sucursales y tiendas ----------------------------------------------------
+def _serialize_branch(
+    branch: Branch, *, empresa_nombre: str, usuarios_count: int
+) -> dict[str, Any]:
+    return {
+        "id": branch.id,
+        "empresa_id": branch.empresa_id,
+        "empresa_nombre": empresa_nombre,
+        "codigo": branch.codigo,
+        "nombre": branch.nombre,
+        "tipo": branch.tipo,
+        "ubicacion": branch.ubicacion,
+        "telefono": branch.telefono,
+        "responsable": branch.responsable,
+        "activa": branch.activa,
+        "usuarios_count": usuarios_count,
+        "created_at": branch.created_at,
+        "updated_at": branch.updated_at,
+    }
+
+
+def list_branches(
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    all_companies: bool = False,
+) -> list[dict[str, Any]]:
+    from app.modules.users.models import User
+
+    ensure_defaults(db, tenant_id, None if all_companies else empresa_id)
+    db.commit()
+    companies = {
+        c.id: c.nombre
+        for c in db.execute(
+            select(TreasuryCompany).where(TreasuryCompany.tenant_id == tenant_id)
+        ).scalars()
+    }
+    stmt = select(Branch).where(Branch.tenant_id == tenant_id)
+    if not all_companies:
+        comp = ensure_defaults(db, tenant_id, empresa_id)
+        stmt = stmt.where(Branch.empresa_id == comp.id)
+    branches = db.execute(stmt.order_by(Branch.codigo.asc())).unique().scalars().all()
+    counts = dict(
+        db.execute(
+            select(User.sucursal_id, func.count(User.id))
+            .where(User.tenant_id == tenant_id, User.sucursal_id.is_not(None))
+            .group_by(User.sucursal_id)
+        ).all()
+    )
+    return [
+        _serialize_branch(
+            b,
+            empresa_nombre=companies.get(b.empresa_id, ""),
+            usuarios_count=int(counts.get(b.id, 0)),
+        )
+        for b in branches
+    ]
+
+
+def create_branch(
+    db: Session,
+    tenant_id: UUID,
+    payload: BranchCreate,
+    actor: Actor,
+    *,
+    empresa_id: UUID | None = None,
+) -> dict[str, Any]:
+    company = ensure_defaults(db, tenant_id, empresa_id)
+    codigo = payload.codigo.strip().upper()
+    exists = db.execute(
+        select(Branch).where(
+            Branch.tenant_id == tenant_id,
+            Branch.empresa_id == company.id,
+            Branch.codigo == codigo,
+        )
+    ).unique().scalar_one_or_none()
+    if exists is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Ya existe una sucursal o tienda con el código {codigo} en esta empresa",
+        )
+    branch = Branch(
+        tenant_id=tenant_id,
+        empresa_id=company.id,
+        codigo=codigo,
+        nombre=payload.nombre.strip(),
+        tipo=payload.tipo,
+        ubicacion=payload.ubicacion.strip(),
+        telefono=payload.telefono.strip(),
+        responsable=payload.responsable.strip(),
+        activa=payload.activa,
+    )
+    db.add(branch)
+    db.flush()
+    audit.record_by(
+        db,
+        actor,
+        "sucursales.creada",
+        "sucursal",
+        entidad_id=branch.id,
+        descripcion=f"Creó {branch.tipo} {branch.codigo} · {branch.nombre} ({company.nombre})",
+    )
+    db.commit()
+    db.refresh(branch)
+    return _serialize_branch(branch, empresa_nombre=company.nombre, usuarios_count=0)
+
+
+def update_branch(
+    db: Session,
+    tenant_id: UUID,
+    branch_id: UUID,
+    payload: BranchUpdate,
+    actor: Actor,
+) -> dict[str, Any]:
+    from app.modules.users.models import User
+
+    branch = db.execute(
+        select(Branch).where(Branch.tenant_id == tenant_id, Branch.id == branch_id)
+    ).unique().scalar_one_or_none()
+    if branch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Sucursal o tienda no encontrada"
+        )
+    if payload.nombre is not None:
+        branch.nombre = payload.nombre.strip()
+    if payload.tipo is not None:
+        branch.tipo = payload.tipo
+    if payload.ubicacion is not None:
+        branch.ubicacion = payload.ubicacion.strip()
+    if payload.telefono is not None:
+        branch.telefono = payload.telefono.strip()
+    if payload.responsable is not None:
+        branch.responsable = payload.responsable.strip()
+    if payload.activa is not None:
+        branch.activa = payload.activa
+    audit.record_by(
+        db,
+        actor,
+        "sucursales.actualizada",
+        "sucursal",
+        entidad_id=branch.id,
+        descripcion=f"Actualizó {branch.tipo} {branch.codigo} · {branch.nombre}",
+    )
+    db.commit()
+    db.refresh(branch)
+    company = db.get(TreasuryCompany, branch.empresa_id)
+    count = int(
+        db.execute(
+            select(func.count(User.id)).where(
+                User.tenant_id == tenant_id, User.sucursal_id == branch.id
+            )
+        ).scalar_one()
+    )
+    return _serialize_branch(
+        branch, empresa_nombre=company.nombre if company else "", usuarios_count=count
     )
 
 

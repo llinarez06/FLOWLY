@@ -86,6 +86,29 @@ export type FiscalConfig = {
 };
 
 export type TaxCondition = 'exento' | 'gravable';
+export type BranchType = 'sucursal' | 'tienda' | 'punto_venta';
+
+export const BRANCH_TYPE_LABEL: Record<BranchType, string> = {
+  sucursal: 'Sucursal',
+  tienda: 'Tienda',
+  punto_venta: 'Punto de venta',
+};
+
+export type Branch = {
+  id: string;
+  empresa_id: string;
+  empresa_nombre: string;
+  codigo: string;
+  nombre: string;
+  tipo: BranchType;
+  ubicacion: string;
+  telefono: string;
+  responsable: string;
+  activa: boolean;
+  usuarios_count: number;
+  created_at: string;
+  updated_at: string;
+};
 
 export type Warehouse = {
   id: string;

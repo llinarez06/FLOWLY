@@ -5,15 +5,16 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.csv_security import sanitize_csv_cell
 from app.core.deps import CurrentUser, get_db, require_permission
+from app.core.exporters import ExportSheet, build_tabular_pdf, build_xlsx, safe_filename
 from app.modules.reports import service
 from app.modules.reports.builder import OPERATORS, field_catalog
 from app.modules.reports.dashboard import dashboard
@@ -96,9 +97,10 @@ def _csv(result: dict[str, Any], filename: str) -> StreamingResponse:
 def export(
     payload: ReportRun,
     nombre: str | None = None,
+    formato: Literal["csv", "xlsx", "pdf"] = Query(default="csv"),
     current: CurrentUser = Depends(require_permission("reportes", "exportar")),
     db: Session = Depends(get_db),
-) -> StreamingResponse:
+) -> Response:
     result = service.execute(
         db,
         current,
@@ -108,7 +110,35 @@ def export(
         exportar=True,
         nombre=nombre,
     )
-    return _csv(result, nombre or f"reporte_{payload.fuente}")
+    base_name = nombre or f"reporte_{payload.fuente}"
+    if formato == "csv":
+        return _csv(result, base_name)
+    sheet = ExportSheet(
+        name=base_name[:31] or "Reporte",
+        subtitle=f"{result['total']} registro(s) · Fuente: {payload.fuente}",
+        headers=[str(c["etiqueta"]) for c in result["columnas"]],
+        rows=result["filas"],
+    )
+    if formato == "xlsx":
+        data = build_xlsx([sheet], title=f"Flowly · {base_name}")
+        fname = safe_filename(base_name, "xlsx")
+        return Response(
+            content=data,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+        )
+    data = build_tabular_pdf(
+        f"Reporte · {base_name}",
+        f"Fuente: {payload.fuente} · {result['total']} registro(s)",
+        [sheet],
+        landscape=True,
+    )
+    fname_pdf = safe_filename(base_name, "pdf")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname_pdf}"'},
+    )
 
 
 @router.get("/definitions", response_model=list[ReportDefinitionRead])

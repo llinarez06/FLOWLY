@@ -111,5 +111,13 @@ def me(
         "role_ids": [str(r) for r in current.role_ids],
         "is_super_admin": current.is_super_admin,
         "is_platform_admin": is_platform_admin,
+        "sucursal_id": str(current.sucursal_id) if current.sucursal_id else None,
+        "sucursal_codigo": current.sucursal_codigo,
+        "sucursal_nombre": current.sucursal_nombre,
+        "sucursal_tipo": current.sucursal_tipo,
+        "sucursal_empresa_id": (
+            str(current.sucursal_empresa_id) if current.sucursal_empresa_id else None
+        ),
+        "sucursal_empresa_nombre": current.sucursal_empresa_nombre,
         "permissions": {module: sorted(actions) for module, actions in sorted(perms.items())},
     }

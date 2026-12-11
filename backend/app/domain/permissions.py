@@ -104,6 +104,13 @@ CATALOG: tuple[ModulePermissions, ...] = (
         "Alta, edición, bloqueo y reseteo de contraseña de usuarios.",
     ),
     ModulePermissions(
+        "sucursales",
+        "Sucursales y tiendas",
+        CRUD_ACTIONS,
+        CONFIG,
+        "Alta y gestión de sucursales, tiendas y puntos de venta por empresa.",
+    ),
+    ModulePermissions(
         "rbac",
         "Roles y permisos",
         (*CRUD_ACTIONS, "asignar"),

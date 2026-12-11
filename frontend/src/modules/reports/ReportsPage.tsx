@@ -21,7 +21,7 @@ export function ReportsPage() {
           <h2>Reportes y dashboards</h2>
           <p className="sub">
             {tab === 'constructor'
-              ? 'Arme reportes con la metadata de expedientes, documentos y tareas; guárdelos y expórtelos a CSV.'
+              ? 'Arme reportes con datos de expedientes, documentos, tareas o Pagos y tesorería; guárdelos y expórtelos a CSV, Excel o PDF.'
               : tab === 'estrategico'
                 ? 'Visión de dirección: cobertura documental, aprobación, vencimientos y crecimiento.'
                 : 'Visión del día a día: carga de trabajo, SLA y cuellos de botella de los procesos.'}

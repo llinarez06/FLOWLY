@@ -44,10 +44,31 @@ from app.modules.documents.models import Document
 from app.modules.rbac.models import Role
 from app.modules.tasks.models import Task
 from app.modules.taxonomy.models import CaseCategory, CaseDefinition
+from app.modules.treasury.models import (
+    Account,
+    BankAccount,
+    BankMovement,
+    DeliveryNote,
+    FiscalInvoice,
+    PaymentRecord,
+    Product,
+    TreasuryCompany,
+    TreasuryOrder,
+    Warehouse,
+)
 from app.modules.users.models import User
 
 KEY_RE = re.compile(r"^[a-z0-9_]{1,64}$")
-SOURCES = ("casos", "documentos", "tareas")
+CASE_SOURCES = ("casos", "documentos", "tareas")
+TREASURY_SOURCES = (
+    "tesoreria_ordenes",
+    "tesoreria_facturas",
+    "tesoreria_pagos",
+    "tesoreria_inventario",
+    "tesoreria_bancos",
+    "tesoreria_entregas",
+)
+SOURCES = (*CASE_SOURCES, *TREASURY_SOURCES)
 MAX_ROWS = 5000
 
 OPERATORS: dict[str, tuple[str, ...]] = {
@@ -133,6 +154,94 @@ BASE_FIELDS: dict[str, list[FieldSpec]] = {
         FieldSpec("caso_codigo", "Código del expediente", "texto", "Expediente"),
         FieldSpec("caso_nombre", "Nombre del expediente", "texto", "Expediente"),
     ],
+    "tesoreria_ordenes": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("codigo", "Código de orden", "texto", "Orden"),
+        FieldSpec("modo", "Modo (compra/venta)", "texto", "Orden"),
+        FieldSpec("contraparte_nombre", "Contraparte", "texto", "Orden"),
+        FieldSpec("contraparte_rif", "RIF / ID", "texto", "Orden"),
+        FieldSpec("estado", "Estado", "texto", "Orden"),
+        FieldSpec("moneda", "Moneda", "texto", "Montos"),
+        FieldSpec("subtotal", "Subtotal", "numero", "Montos"),
+        FieldSpec("monto_exento", "Monto exento", "numero", "Montos"),
+        FieldSpec("monto_iva", "IVA", "numero", "Montos"),
+        FieldSpec("total", "Total", "numero", "Montos"),
+        FieldSpec("fecha_emision", "Fecha de emisión", "fecha", "Fechas"),
+        FieldSpec("fecha_vencimiento", "Fecha de vencimiento", "fecha", "Fechas"),
+    ],
+    "tesoreria_facturas": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("numero_factura", "N.º Factura", "texto", "Factura"),
+        FieldSpec("numero_control", "N.º Control", "texto", "Factura"),
+        FieldSpec("modo", "Tipo (compra/venta)", "texto", "Factura"),
+        FieldSpec("emisor_nombre", "Emisor", "texto", "Factura"),
+        FieldSpec("receptor_nombre", "Receptor", "texto", "Factura"),
+        FieldSpec("receptor_rif", "RIF Receptor", "texto", "Factura"),
+        FieldSpec("estado_pago", "Estado de pago", "texto", "Factura"),
+        FieldSpec("moneda", "Moneda", "texto", "Montos"),
+        FieldSpec("subtotal_gravado", "Subtotal gravado", "numero", "Montos"),
+        FieldSpec("subtotal_exento", "Subtotal exento", "numero", "Montos"),
+        FieldSpec("monto_iva", "IVA", "numero", "Montos"),
+        FieldSpec("total", "Total", "numero", "Montos"),
+        FieldSpec("saldo_pendiente", "Saldo pendiente", "numero", "Montos"),
+        FieldSpec("fecha_emision", "Fecha de emisión", "fecha", "Fechas"),
+        FieldSpec("fecha_vencimiento", "Fecha de vencimiento", "fecha", "Fechas"),
+        FieldSpec("dias_para_vencer", "Días para vencer", "numero", "Fechas"),
+    ],
+    "tesoreria_pagos": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("fecha_pago", "Fecha de pago", "fecha", "Pago"),
+        FieldSpec("tipo", "Tipo (pago/cobro)", "texto", "Pago"),
+        FieldSpec("factura_numero", "N.º Factura", "texto", "Pago"),
+        FieldSpec("contraparte", "Contraparte", "texto", "Pago"),
+        FieldSpec("cuenta_banco", "Cuenta / Banco", "texto", "Pago"),
+        FieldSpec("metodo", "Método de pago", "texto", "Pago"),
+        FieldSpec("referencia", "Referencia", "texto", "Pago"),
+        FieldSpec("monto", "Monto", "numero", "Montos"),
+    ],
+    "tesoreria_inventario": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("sku", "SKU", "texto", "Producto"),
+        FieldSpec("nombre", "Producto", "texto", "Producto"),
+        FieldSpec("almacen", "Almacén", "texto", "Ubicación"),
+        FieldSpec("almacen_ubicacion", "Ubicación del almacén", "texto", "Ubicación"),
+        FieldSpec("categoria", "Categoría", "texto", "Producto"),
+        FieldSpec("unidad", "Unidad", "texto", "Producto"),
+        FieldSpec("stock_actual", "Stock actual", "numero", "Existencias"),
+        FieldSpec("stock_minimo", "Stock mínimo", "numero", "Existencias"),
+        FieldSpec("bajo_stock", "Stock bajo", "booleano", "Existencias"),
+        FieldSpec("costo_unitario", "Costo unitario", "numero", "Valoración"),
+        FieldSpec("precio_venta", "Precio de venta", "numero", "Valoración"),
+        FieldSpec("valor_inventario", "Valor inventario (costo)", "numero", "Valoración"),
+        FieldSpec("condicion_fiscal", "Condición fiscal", "texto", "Fiscal"),
+        FieldSpec("porcentaje_retencion", "% Retención", "numero", "Fiscal"),
+        FieldSpec("activo", "Activo", "booleano", "Producto"),
+    ],
+    "tesoreria_bancos": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("banco_nombre", "Banco", "texto", "Banco"),
+        FieldSpec("numero_cuenta", "N.º Cuenta", "texto", "Banco"),
+        FieldSpec("moneda", "Moneda", "texto", "Banco"),
+        FieldSpec("tipo", "Tipo de movimiento", "texto", "Movimiento"),
+        FieldSpec("fecha", "Fecha", "fecha", "Movimiento"),
+        FieldSpec("referencia", "Referencia", "texto", "Movimiento"),
+        FieldSpec("descripcion", "Descripción", "texto", "Movimiento"),
+        FieldSpec("monto", "Monto", "numero", "Montos"),
+    ],
+    "tesoreria_entregas": [
+        FieldSpec("empresa", "Empresa", "texto", "Empresa"),
+        FieldSpec("numero_nota", "N.º Nota", "texto", "Entrega"),
+        FieldSpec("modo", "Modo (compra/venta)", "texto", "Entrega"),
+        FieldSpec("contraparte_nombre", "Contraparte", "texto", "Entrega"),
+        FieldSpec("contraparte_rif", "RIF", "texto", "Entrega"),
+        FieldSpec("estado", "Estado", "texto", "Entrega"),
+        FieldSpec("transportista", "Transportista", "texto", "Logística"),
+        FieldSpec("recibido_por", "Recibido por", "texto", "Logística"),
+        FieldSpec("direccion_entrega", "Dirección de entrega", "texto", "Logística"),
+        FieldSpec("afecta_inventario", "Afecta inventario", "booleano", "Logística"),
+        FieldSpec("fecha_emision", "Fecha de emisión", "fecha", "Fechas"),
+        FieldSpec("fecha_entrega", "Fecha de entrega", "fecha", "Fechas"),
+    ],
 }
 
 
@@ -204,6 +313,8 @@ class _Query:
         self.today = today
         self.case = aliased(Case)
         self.definition = aliased(CaseDefinition)
+        self.case_datos: Any = None
+        self.doc_datos: Any = None
         if fuente == "casos":
             doc_count = (
                 select(func.count(Document.id))
@@ -258,7 +369,7 @@ class _Query:
             self.case_datos = self.case.datos
             self.doc_datos = Document.datos
             self.tenant_col = Document.tenant_id
-        else:
+        elif fuente == "tareas":
             responsible = aliased(User)
             role = aliased(Role)
             now = func.now()
@@ -298,6 +409,168 @@ class _Query:
             self.case_datos = self.case.datos
             self.doc_datos = None
             self.tenant_col = Task.tenant_id
+        elif fuente == "tesoreria_ordenes":
+            comp = aliased(TreasuryCompany)
+            self.base = (
+                select()
+                .select_from(TreasuryOrder)
+                .join(comp, comp.id == TreasuryOrder.empresa_id)
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "codigo": TreasuryOrder.codigo,
+                "modo": TreasuryOrder.modo,
+                "contraparte_nombre": TreasuryOrder.contraparte_nombre,
+                "contraparte_rif": TreasuryOrder.contraparte_rif,
+                "estado": TreasuryOrder.estado,
+                "moneda": TreasuryOrder.moneda,
+                "subtotal": TreasuryOrder.subtotal,
+                "monto_exento": TreasuryOrder.monto_exento,
+                "monto_iva": TreasuryOrder.monto_iva,
+                "total": TreasuryOrder.total,
+                "fecha_emision": TreasuryOrder.fecha_emision,
+                "fecha_vencimiento": TreasuryOrder.fecha_vencimiento,
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = TreasuryOrder.tenant_id
+        elif fuente == "tesoreria_facturas":
+            comp = aliased(TreasuryCompany)
+            self.base = (
+                select()
+                .select_from(FiscalInvoice)
+                .join(comp, comp.id == FiscalInvoice.empresa_id)
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "numero_factura": FiscalInvoice.numero_factura,
+                "numero_control": FiscalInvoice.numero_control,
+                "modo": FiscalInvoice.modo,
+                "emisor_nombre": FiscalInvoice.emisor_nombre,
+                "receptor_nombre": FiscalInvoice.receptor_nombre,
+                "receptor_rif": FiscalInvoice.receptor_rif,
+                "estado_pago": FiscalInvoice.estado_pago,
+                "moneda": FiscalInvoice.moneda,
+                "subtotal_gravado": FiscalInvoice.subtotal_gravado,
+                "subtotal_exento": FiscalInvoice.subtotal_exento,
+                "monto_iva": FiscalInvoice.monto_iva,
+                "total": FiscalInvoice.total,
+                "saldo_pendiente": FiscalInvoice.saldo_pendiente,
+                "fecha_emision": FiscalInvoice.fecha_emision,
+                "fecha_vencimiento": FiscalInvoice.fecha_vencimiento,
+                "dias_para_vencer": FiscalInvoice.fecha_vencimiento - literal(today, Date),
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = FiscalInvoice.tenant_id
+        elif fuente == "tesoreria_pagos":
+            comp = aliased(TreasuryCompany)
+            inv = aliased(FiscalInvoice)
+            acc = aliased(Account)
+            self.base = (
+                select()
+                .select_from(PaymentRecord)
+                .join(comp, comp.id == PaymentRecord.empresa_id)
+                .join(inv, inv.id == PaymentRecord.factura_id)
+                .join(acc, acc.id == PaymentRecord.cuenta_banco_id)
+            )
+            contraparte_expr = case(
+                (inv.modo == "compra", inv.emisor_nombre),
+                else_=inv.receptor_nombre,
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "fecha_pago": PaymentRecord.fecha_pago,
+                "tipo": PaymentRecord.tipo,
+                "factura_numero": inv.numero_factura,
+                "contraparte": contraparte_expr,
+                "cuenta_banco": acc.nombre,
+                "metodo": PaymentRecord.metodo,
+                "referencia": PaymentRecord.referencia,
+                "monto": PaymentRecord.monto,
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = PaymentRecord.tenant_id
+        elif fuente == "tesoreria_inventario":
+            comp = aliased(TreasuryCompany)
+            wh = aliased(Warehouse)
+            self.base = (
+                select()
+                .select_from(Product)
+                .join(comp, comp.id == Product.empresa_id)
+                .outerjoin(wh, wh.id == Product.almacen_id)
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "sku": Product.sku,
+                "nombre": Product.nombre,
+                "almacen": wh.nombre,
+                "almacen_ubicacion": wh.ubicacion,
+                "categoria": Product.categoria,
+                "unidad": Product.unidad,
+                "stock_actual": Product.stock_actual,
+                "stock_minimo": Product.stock_minimo,
+                "bajo_stock": and_(
+                    Product.stock_minimo > 0, Product.stock_actual <= Product.stock_minimo
+                ),
+                "costo_unitario": Product.costo_unitario,
+                "precio_venta": Product.precio_venta,
+                "valor_inventario": func.round(Product.stock_actual * Product.costo_unitario, 2),
+                "condicion_fiscal": Product.condicion_fiscal,
+                "porcentaje_retencion": Product.porcentaje_retencion,
+                "activo": Product.activo,
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = Product.tenant_id
+        elif fuente == "tesoreria_bancos":
+            comp = aliased(TreasuryCompany)
+            bank = aliased(BankAccount)
+            self.base = (
+                select()
+                .select_from(BankMovement)
+                .join(comp, comp.id == BankMovement.empresa_id)
+                .join(bank, bank.id == BankMovement.banco_id)
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "banco_nombre": bank.banco_nombre,
+                "numero_cuenta": bank.numero_cuenta,
+                "moneda": bank.moneda,
+                "tipo": BankMovement.tipo,
+                "fecha": BankMovement.fecha,
+                "referencia": BankMovement.referencia,
+                "descripcion": BankMovement.descripcion,
+                "monto": BankMovement.monto,
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = BankMovement.tenant_id
+        else:  # tesoreria_entregas
+            comp = aliased(TreasuryCompany)
+            self.base = (
+                select()
+                .select_from(DeliveryNote)
+                .join(comp, comp.id == DeliveryNote.empresa_id)
+            )
+            self.columns = {
+                "empresa": comp.nombre,
+                "numero_nota": DeliveryNote.numero_nota,
+                "modo": DeliveryNote.modo,
+                "contraparte_nombre": DeliveryNote.contraparte_nombre,
+                "contraparte_rif": DeliveryNote.contraparte_rif,
+                "estado": DeliveryNote.estado,
+                "transportista": DeliveryNote.transportista,
+                "recibido_por": DeliveryNote.recibido_por,
+                "direccion_entrega": DeliveryNote.direccion_entrega,
+                "afecta_inventario": DeliveryNote.afecta_inventario,
+                "fecha_emision": DeliveryNote.fecha_emision,
+                "fecha_entrega": DeliveryNote.fecha_entrega,
+            }
+            self.case_datos = None
+            self.doc_datos = None
+            self.tenant_col = DeliveryNote.tenant_id
 
     def spec(self, field_id: str) -> FieldSpec:
         spec = self.catalog.get(field_id)
@@ -436,7 +709,7 @@ def run_report(
     catalog = field_catalog(db, tenant_id, fuente, definicion_caso_id)
     q = _Query(fuente, catalog, today or date.today())
     conditions: list[ColumnElement[bool]] = [q.tenant_col == tenant_id]
-    if definicion_caso_id:
+    if definicion_caso_id and fuente in CASE_SOURCES:
         conditions.append(q.case.definicion_id == definicion_caso_id)
     for filtro in config.get("filtros") or []:
         conditions.append(_condition(q, filtro))

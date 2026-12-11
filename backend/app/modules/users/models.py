@@ -8,6 +8,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.modules.treasury.models import Branch
 
 
 class User(Base):
@@ -39,6 +40,11 @@ class User(Base):
     password_changed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    sucursal_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("tesoreria_sucursales.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -49,6 +55,34 @@ class User(Base):
         lazy="joined",
         viewonly=True,
     )
+    sucursal = relationship(
+        Branch,
+        foreign_keys=[sucursal_id],
+        lazy="joined",
+        viewonly=True,
+    )
+
+    @property
+    def sucursal_codigo(self) -> str | None:
+        return self.sucursal.codigo if self.sucursal else None
+
+    @property
+    def sucursal_nombre(self) -> str | None:
+        return self.sucursal.nombre if self.sucursal else None
+
+    @property
+    def sucursal_tipo(self) -> str | None:
+        return self.sucursal.tipo if self.sucursal else None
+
+    @property
+    def sucursal_empresa_id(self) -> UUID | None:
+        return self.sucursal.empresa_id if self.sucursal else None
+
+    @property
+    def sucursal_empresa_nombre(self) -> str | None:
+        if self.sucursal and self.sucursal.empresa:
+            return str(self.sucursal.empresa.nombre)
+        return None
 
     @property
     def role_ids(self) -> list[UUID]:

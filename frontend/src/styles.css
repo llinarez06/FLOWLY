@@ -243,16 +243,30 @@ button.block {
   padding-block: 0.7rem;
 }
 
-button.ghost {
+button.ghost,
+a.ghost {
   background: transparent;
   border-color: transparent;
   color: var(--ink-500);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.52rem 0.9rem;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-body);
+  font-weight: var(--w-medium);
+  transition:
+    background var(--dur-fast) ease,
+    color var(--dur-fast) ease;
 }
 
-button.ghost:hover:not(:disabled) {
+button.ghost:hover:not(:disabled),
+a.ghost:hover {
   background: var(--accent-soft);
   border-color: transparent;
   color: var(--accent-hover);
+  text-decoration: none;
 }
 
 button.danger {
@@ -2059,8 +2073,40 @@ main {
 .table-tools {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.55rem;
   flex-wrap: wrap;
+}
+
+.table-tools > select,
+.table-tools > input {
+  width: auto;
+  min-width: 145px;
+  max-width: 195px;
+  height: 36px;
+  padding: 0 0.7rem;
+  font-size: var(--fs-secondary);
+  line-height: 1.2;
+}
+
+.table-tools .search-input {
+  width: 210px;
+  min-width: 170px;
+  max-width: 230px;
+}
+
+.table-tools .search-input input {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-size: var(--fs-secondary);
+}
+
+.table-tools > button,
+.table-tools > a.ghost {
+  height: 36px;
+  padding: 0 0.85rem;
+  font-size: var(--fs-secondary);
+  white-space: nowrap;
 }
 
 .table-scroll {
@@ -3480,9 +3526,13 @@ table.data .cell-sub {
   }
 
   .table-tools,
-  .search-input {
+  .search-input,
+  .table-tools > select,
+  .table-tools > input,
+  .table-tools .search-input {
     width: 100%;
     min-width: 0;
+    max-width: none;
   }
 
   .hero-actions {

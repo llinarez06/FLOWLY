@@ -1713,8 +1713,9 @@ def create_order(
         detalles={"total": str(order.total), "items": len(items_data)},
     )
 
+    created_invoice: FiscalInvoice | None = None
     if payload.facturar_inmediato:
-        _invoice_order_in_tx(
+        created_invoice = _invoice_order_in_tx(
             db,
             tenant_id=tenant_id,
             order=order,
@@ -1730,6 +1731,10 @@ def create_order(
 
     db.commit()
     db.refresh(order)
+    _dispatch_order_email(db, tenant_id, company, order)
+    if created_invoice is not None:
+        db.refresh(created_invoice)
+        _dispatch_invoice_email(db, tenant_id, company, created_invoice)
     return order
 
 
@@ -2186,10 +2191,11 @@ def invoice_order(
     ).scalar_one_or_none()
     if order is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Orden no encontrada")
-    ensure_defaults(db, tenant_id, order.empresa_id)
+    company = ensure_defaults(db, tenant_id, order.empresa_id)
     invoice = _invoice_order_in_tx(db, tenant_id=tenant_id, order=order, req=req, actor=actor)
     db.commit()
     db.refresh(invoice)
+    _dispatch_invoice_email(db, tenant_id, company, invoice)
     return invoice
 
 
@@ -2381,6 +2387,10 @@ def register_payment(
     )
     db.commit()
     db.refresh(payment)
+    if payment.tipo == "pago_proveedor":
+        company_obj = db.get(TreasuryCompany, payment.empresa_id)
+        if company_obj is not None:
+            _dispatch_payment_email(db, tenant_id, company_obj, payment, invoice)
     return _serialize_payment(payment)
 
 
@@ -3651,6 +3661,7 @@ def create_delivery_note(
     )
     db.commit()
     db.refresh(note)
+    _dispatch_delivery_note_email(db, tenant_id, company, note, cfg)
     return note
 
 
@@ -3691,3 +3702,165 @@ def update_delivery_note(
     db.commit()
     db.refresh(note)
     return note
+
+
+# --- Notificaciones automáticas por correo desde Workflows -------------------
+def _case_email(db: Session, tenant_id: UUID, caso_id: UUID | None) -> str | None:
+    if caso_id is None:
+        return None
+    from app.modules.workflows.email_service import extract_case_email
+
+    case = db.execute(
+        select(Case).where(Case.tenant_id == tenant_id, Case.id == caso_id)
+    ).scalar_one_or_none()
+    return extract_case_email(case.datos if case else None)
+
+
+def _format_items_summary(items: list[dict[str, Any]]) -> str:
+    if not items:
+        return "Sin detalle de ítems"
+    parts = [
+        f"{it.get('cantidad', 1)}x {it.get('nombre') or it.get('descripcion') or 'Ítem'}"
+        for it in items[:6]
+    ]
+    if len(items) > 6:
+        parts.append(f"(+{len(items) - 6} más)")
+    return ", ".join(parts)
+
+
+def _dispatch_order_email(
+    db: Session, tenant_id: UUID, company: TreasuryCompany, order: TreasuryOrder
+) -> None:
+    from app.modules.workflows.email_service import dispatch_treasury_email
+
+    proceso = "orden_compra" if order.modo == "compra" else "orden_venta"
+    dispatch_treasury_email(
+        db,
+        tenant_id,
+        proceso=proceso,
+        referencia_codigo=order.codigo,
+        contraparte_email=_case_email(db, tenant_id, order.caso_id),
+        variables={
+            "empresa": company.nombre,
+            "empresa_rif": company.rif,
+            "contraparte": order.contraparte_nombre,
+            "contraparte_rif": order.contraparte_rif,
+            "codigo": order.codigo,
+            "fecha": order.fecha_emision.isoformat(),
+            "vencimiento": (
+                order.fecha_vencimiento.isoformat() if order.fecha_vencimiento else "—"
+            ),
+            "moneda": order.moneda,
+            "total": f"{order.total:,.2f}",
+            "estado": order.estado,
+            "items_resumen": _format_items_summary(order.items),
+        },
+    )
+
+
+def _dispatch_invoice_email(
+    db: Session, tenant_id: UUID, company: TreasuryCompany, invoice: FiscalInvoice
+) -> None:
+    from app.modules.workflows.email_service import dispatch_treasury_email
+
+    proceso = "factura_compra" if invoice.modo == "compra" else "factura_venta"
+    contraparte = invoice.emisor_nombre if invoice.modo == "compra" else invoice.receptor_nombre
+    contraparte_rif = invoice.emisor_rif if invoice.modo == "compra" else invoice.receptor_rif
+    pdf_bytes = render_fiscal_invoice_pdf(invoice)
+    safe_num = re.sub(r"[^A-Za-z0-9_-]+", "_", invoice.numero_factura)
+    dispatch_treasury_email(
+        db,
+        tenant_id,
+        proceso=proceso,
+        referencia_codigo=invoice.numero_factura,
+        contraparte_email=_case_email(db, tenant_id, invoice.caso_id),
+        attachment=(f"Factura_{safe_num}.pdf", pdf_bytes, "application/pdf"),
+        variables={
+            "empresa": company.nombre,
+            "empresa_rif": company.rif,
+            "contraparte": contraparte,
+            "contraparte_rif": contraparte_rif,
+            "codigo": invoice.numero_factura,
+            "referencia": invoice.numero_control or "—",
+            "fecha": invoice.fecha_emision.isoformat(),
+            "vencimiento": (
+                invoice.fecha_vencimiento.isoformat() if invoice.fecha_vencimiento else "—"
+            ),
+            "moneda": invoice.moneda,
+            "total": f"{invoice.total:,.2f}",
+            "estado": invoice.estado_pago,
+            "items_resumen": _format_items_summary(invoice.items),
+        },
+    )
+
+
+def _dispatch_delivery_note_email(
+    db: Session,
+    tenant_id: UUID,
+    company: TreasuryCompany,
+    note: DeliveryNote,
+    cfg: FiscalConfig,
+) -> None:
+    from app.modules.workflows.email_service import dispatch_treasury_email
+
+    pdf_bytes = render_delivery_note_pdf(note, cfg)
+    safe_num = re.sub(r"[^A-Za-z0-9_-]+", "_", note.numero_nota)
+    dispatch_treasury_email(
+        db,
+        tenant_id,
+        proceso="nota_entrega",
+        referencia_codigo=note.numero_nota,
+        contraparte_email=_case_email(db, tenant_id, note.caso_id),
+        attachment=(f"Nota_Entrega_{safe_num}.pdf", pdf_bytes, "application/pdf"),
+        variables={
+            "empresa": company.nombre,
+            "empresa_rif": company.rif,
+            "contraparte": note.contraparte_nombre,
+            "contraparte_rif": note.contraparte_rif,
+            "codigo": note.numero_nota,
+            "fecha": note.fecha_emision.isoformat(),
+            "vencimiento": note.fecha_entrega.isoformat() if note.fecha_entrega else "—",
+            "estado": note.estado,
+            "direccion_entrega": note.direccion_entrega or "—",
+            "items_resumen": _format_items_summary(note.items),
+        },
+    )
+
+
+def _dispatch_payment_email(
+    db: Session,
+    tenant_id: UUID,
+    company: TreasuryCompany,
+    payment: PaymentRecord,
+    invoice: FiscalInvoice,
+) -> None:
+    from app.modules.workflows.email_service import dispatch_treasury_email, parse_email_list
+
+    email_to = _case_email(db, tenant_id, invoice.caso_id)
+    if not email_to and payment.proveedor_datos:
+        found = parse_email_list(payment.proveedor_datos)
+        if found:
+            email_to = found[0]
+    fallback_bank = payment.cuenta_banco.nombre if payment.cuenta_banco else ""
+    banco_lbl = payment.banco_nombre or fallback_bank
+    dispatch_treasury_email(
+        db,
+        tenant_id,
+        proceso="pago_proveedor",
+        referencia_codigo=payment.referencia or invoice.numero_factura,
+        contraparte_email=email_to,
+        variables={
+            "empresa": company.nombre,
+            "empresa_rif": company.rif,
+            "contraparte": payment.proveedor_nombre or invoice.emisor_nombre,
+            "contraparte_rif": payment.proveedor_rif or invoice.emisor_rif,
+            "codigo": invoice.numero_factura,
+            "fecha": payment.fecha_pago.isoformat(),
+            "moneda": invoice.moneda,
+            "total": f"{payment.monto:,.2f}",
+            "metodo": payment.metodo,
+            "banco": banco_lbl,
+            "referencia": payment.referencia or "—",
+            "estado": invoice.estado_pago,
+        },
+    )

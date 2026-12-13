@@ -15,6 +15,7 @@ import {
 import { formatDateTime, type CaseDefinition } from '../../core/taxonomy';
 import { Icon } from '../../components/Icon';
 import { FlowPreview } from '../../components/ops/FlowPreview';
+import { EmailAutomationTab } from './EmailAutomationTab';
 
 type Draft = {
   id: string | null;
@@ -130,7 +131,7 @@ function toDraft(w: Workflow): Draft {
 }
 
 export function WorkflowsPage() {
-  const [tab, setTab] = useState<'disenador' | 'procesos'>('disenador');
+  const [tab, setTab] = useState<'disenador' | 'procesos' | 'correos'>('disenador');
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [definitions, setDefinitions] = useState<CaseDefinition[]>([]);
   const [assignees, setAssignees] = useState<Assignees | null>(null);
@@ -305,13 +306,22 @@ export function WorkflowsPage() {
           >
             Procesos ({instances.filter((i) => i.estado === 'en_curso').length} en curso)
           </button>
+          <button
+            type="button"
+            className={tab === 'correos' ? 'on' : ''}
+            onClick={() => setTab('correos')}
+          >
+            Correo automático
+          </button>
         </div>
       </header>
 
       {error && <div className="error">{error}</div>}
       {notice && <div className="notice">{notice}</div>}
 
-      {tab === 'procesos' ? (
+      {tab === 'correos' ? (
+        <EmailAutomationTab />
+      ) : tab === 'procesos' ? (
         <div className="card table-card">
           <div className="table-scroll">
             <table className="data">

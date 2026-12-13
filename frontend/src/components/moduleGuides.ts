@@ -677,15 +677,15 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
       },
       {
         icon: 'play',
-        title: '4. Guarda y monitorea instancias',
-        body: 'Guarda el diseño y usa la pestaña «Procesos en curso» para ver en qué paso está cada expediente o cancelar instancias si hace falta.',
+        title: '4. Configura correos automáticos de Pagos y tesorería',
+        body: 'En la pestaña «Correo automático» configura tu servidor SMTP y activa plantillas automáticas para notificar a proveedores y clientes al emitir órdenes, facturación fiscal, notas de entrega o pagos.',
       },
     ],
     actions: [
       'Diseñar flujos multi-paso con SLA',
       'Asignar pasos por rol o usuario',
-      'Previsualizar diagrama y detectar pasos sueltos',
-      'Supervisar procesos en curso',
+      'Configurar envío SMTP y plantillas de correo',
+      'Notificar órdenes, facturas y notas de entrega automáticamente',
     ],
     tip: 'Al pulsar «+ Agregar paso», la acción principal del paso anterior se enlaza automáticamente con el nuevo paso para evitar rutas desconectadas.',
     related: [

@@ -6,7 +6,17 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -113,3 +123,87 @@ class WorkflowInstance(Base):
     @property
     def pasos(self) -> list[dict[str, Any]]:
         return list(self.snapshot.get("pasos", []))
+
+
+class WorkflowSmtpConfig(Base):
+    """Configuración SMTP por organización para correos automáticos desde Workflows."""
+
+    __tablename__ = "workflow_smtp_config"
+    __table_args__ = (UniqueConstraint("tenant_id", name="uq_workflow_smtp_config_tenant"),)
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    host: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    port: Mapped[int] = mapped_column(Integer, nullable=False, default=587)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    password_enc: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    use_tls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    use_ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    from_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    from_name: Mapped[str] = mapped_column(
+        String(160), nullable=False, default="Flowly · Tesorería"
+    )
+    reply_to: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class WorkflowEmailRule(Base):
+    """Regla y plantilla de correo automático asociada a un proceso de Pagos y tesorería."""
+
+    __tablename__ = "workflow_email_rules"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "proceso", name="uq_workflow_email_rules_tenant_proc"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    proceso: Mapped[str] = mapped_column(String(40), nullable=False)
+    nombre: Mapped[str] = mapped_column(String(160), nullable=False)
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    asunto: Mapped[str] = mapped_column(String(255), nullable=False)
+    cuerpo: Mapped[str] = mapped_column(Text, nullable=False)
+    enviar_a_contraparte: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    copia_emails: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    adjuntar_pdf: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class WorkflowEmailLog(Base):
+    """Historial de correos automáticos enviados u omitidos por proceso."""
+
+    __tablename__ = "workflow_email_logs"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False
+    )
+    proceso: Mapped[str] = mapped_column(String(40), nullable=False)
+    referencia_codigo: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    destinatarios: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    asunto: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    estado: Mapped[str] = mapped_column(String(24), nullable=False, default="enviado")
+    detalle_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

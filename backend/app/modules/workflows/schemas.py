@@ -108,3 +108,85 @@ class InstanceRead(BaseModel):
 
 class InstanceDetail(InstanceRead):
     tareas: list[InstanceTaskRead] = Field(default_factory=list)
+
+
+# --- Correo automático en Workflows (Pagos y tesorería) ----------------------
+class SmtpConfigUpdate(BaseModel):
+    activo: bool = False
+    host: str = Field(default="", max_length=255)
+    port: int = Field(default=587, ge=1, le=65535)
+    username: str = Field(default="", max_length=255)
+    password: str | None = Field(default=None, max_length=512)
+    use_tls: bool = True
+    use_ssl: bool = False
+    from_email: str = Field(default="", max_length=255)
+    from_name: str = Field(default="Flowly · Tesorería", max_length=160)
+    reply_to: str = Field(default="", max_length=255)
+
+
+class SmtpConfigRead(BaseModel):
+    activo: bool
+    host: str
+    port: int
+    username: str
+    has_password: bool
+    use_tls: bool
+    use_ssl: bool
+    from_email: str
+    from_name: str
+    reply_to: str
+    updated_at: datetime | None = None
+
+
+class EmailRuleUpdate(BaseModel):
+    activo: bool
+    nombre: str = Field(min_length=2, max_length=160)
+    asunto: str = Field(min_length=2, max_length=255)
+    cuerpo: str = Field(min_length=2, max_length=10000)
+    enviar_a_contraparte: bool = True
+    copia_emails: str = Field(default="", max_length=500)
+    adjuntar_pdf: bool = True
+
+
+class EmailRuleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    proceso: str
+    nombre: str
+    activo: bool
+    asunto: str
+    cuerpo: str
+    enviar_a_contraparte: bool
+    copia_emails: str
+    adjuntar_pdf: bool
+    updated_at: datetime
+
+
+class EmailPreviewRequest(BaseModel):
+    asunto: str = Field(min_length=1, max_length=255)
+    cuerpo: str = Field(min_length=1, max_length=10000)
+
+
+class EmailPreviewResponse(BaseModel):
+    asunto: str
+    cuerpo_texto: str
+    cuerpo_html: str
+
+
+class EmailTestRequest(BaseModel):
+    to_email: str = Field(min_length=5, max_length=255)
+    proceso: str = Field(default="orden_compra", max_length=40)
+
+
+class EmailLogRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    proceso: str
+    referencia_codigo: str
+    destinatarios: str
+    asunto: str
+    estado: str
+    detalle_error: str | None
+    created_at: datetime

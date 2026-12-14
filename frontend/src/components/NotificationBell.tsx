@@ -100,10 +100,12 @@ export function NotificationBell() {
   const [data, setData] = useState<NotificationsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const inFlightRef = useRef(false);
 
   const load = useCallback(
     async (silent = true) => {
-      if (!token) return;
+      if (!token || inFlightRef.current) return;
+      inFlightRef.current = true;
       if (!silent) setLoading(true);
       try {
         const resp = await apiGet<NotificationsResponse>('/notifications?limit=80');
@@ -111,6 +113,7 @@ export function NotificationBell() {
       } catch {
         // silencioso: no interrumpir la navegación si falla el polling
       } finally {
+        inFlightRef.current = false;
         if (!silent) setLoading(false);
       }
     },
@@ -121,11 +124,16 @@ export function NotificationBell() {
     void load(true);
   }, [load]);
 
-  // Refresco periódico (45 s) y al recibir mutaciones en el sistema.
+  // Refresco periódico (45 s) y con debounce (300 ms) al recibir ráfagas de mutaciones.
   useEffect(() => {
     if (!token) return;
+    let debounceTimer: number | null = null;
     const onRefresh = () => {
-      void load(true);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void load(true);
+      }, 300);
     };
     window.addEventListener('flowly:notifications-refresh', onRefresh);
     const timer = window.setInterval(() => {
@@ -134,6 +142,7 @@ export function NotificationBell() {
     return () => {
       window.removeEventListener('flowly:notifications-refresh', onRefresh);
       window.clearInterval(timer);
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
     };
   }, [token, load]);
 

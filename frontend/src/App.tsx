@@ -2,13 +2,15 @@ import { Suspense, lazy, useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useParams } from 'react-router-dom';
 import { LoginPage } from './modules/auth/LoginPage';
 import { ChangePasswordPage } from './modules/auth/ChangePasswordPage';
-import { Dashboard } from './modules/dashboard/Dashboard';
 import { Layout } from './shell/Layout';
 import { useAuth } from './core/auth';
 import { Icon } from './components/Icon';
 import { ToastHost } from './components/ToastHost';
 
 // PERF-05: code splitting por módulo (reduce el bundle inicial en >50 %).
+const Dashboard = lazy(() =>
+  import('./modules/dashboard/Dashboard').then((m) => ({ default: m.Dashboard })),
+);
 const RoleEditor = lazy(() =>
   import('./modules/rbac/RoleEditor').then((m) => ({ default: m.RoleEditor })),
 );
@@ -130,7 +132,14 @@ export default function App() {
             </RequireAuth>
           }
         >
-          <Route index element={<Dashboard />} />
+          <Route
+            index
+            element={
+              <LazyRoute>
+                <Dashboard />
+              </LazyRoute>
+            }
+          />
           <Route
             path="taxonomy"
             element={

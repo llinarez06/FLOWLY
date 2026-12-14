@@ -82,6 +82,10 @@ export function PaymentsPage() {
     return '';
   });
   const requestSeqRef = useRef(0);
+  const companiesRef = useRef<TreasuryCompany[]>([]);
+  const casesLoadedRef = useRef(false);
+  const loadedTabsRef = useRef<Set<MainTab>>(new Set());
+  const loadedCompanyRef = useRef<string>('');
   const [switchingCompany, setSwitchingCompany] = useState(false);
 
   const [mode, setMode] = useState<TreasuryMode>('compra');
@@ -228,104 +232,162 @@ export function PaymentsPage() {
     }
   }, [searchParams, selectedCompanyId]);
 
-  const loadAll = useCallback(async (overrideCompanyId?: string) => {
-    const reqId = ++requestSeqRef.current;
-    setError(null);
-    try {
-      const comps = await apiGet<TreasuryCompany[]>('/treasury/companies');
-      if (reqId !== requestSeqRef.current) return null;
+  const activeTabRef = useRef<MainTab>(tab);
+  activeTabRef.current = tab;
 
-      const candidate = overrideCompanyId ?? selectedCompanyId;
-      const validCandidate = comps.find((c) => c.id === candidate && c.activa);
-      const fallback = comps.find((c) => c.activa) ?? comps[0];
-      const effectiveId = validCandidate?.id ?? fallback?.id ?? '';
-
-      if (effectiveId && effectiveId !== selectedCompanyId) {
-        setSelectedCompanyId(effectiveId);
+  const loadTabExtras = useCallback(
+    async (targetTab: MainTab, effectiveId: string, reqId: number, force = false) => {
+      if (!force && loadedCompanyRef.current === effectiveId && loadedTabsRef.current.has(targetTab)) {
+        return;
       }
-      if (effectiveId && typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(STORAGE_COMPANY_KEY, effectiveId);
-        } catch {
-          // almacenamiento no disponible
-        }
-      }
-
       const eq = effectiveId ? `?empresa_id=${encodeURIComponent(effectiveId)}` : '';
       const eqAmp = effectiveId ? `&empresa_id=${encodeURIComponent(effectiveId)}` : '';
-
-      const [
-        sum,
-        accs,
-        maps,
-        fcfg,
-        prods,
-        movs,
-        ords,
-        invs,
-        pays,
-        jrn,
-        bks,
-        bmovs,
-        buds,
-        dnotes,
-        whs,
-        cs,
-        defs,
-      ] = await Promise.all([
-        apiGet<TreasurySummary>(`/treasury/summary${eq}`),
-        apiGet<Account[]>(`/treasury/accounts${eq}`),
-        apiGet<AccountingMapping[]>(`/treasury/mappings${eq}`),
-        apiGet<FiscalConfig>(`/treasury/fiscal-config${eq}`),
-        apiGet<Product[]>(`/treasury/products${eq}`),
-        apiGet<InventoryMovement[]>(`/treasury/inventory/movements?limit=120${eqAmp}`),
-        apiGet<TreasuryOrder[]>(`/treasury/orders${eq}`),
-        apiGet<FiscalInvoice[]>(`/treasury/invoices${eq}`),
-        apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
-        apiGet<JournalEntry[]>(`/treasury/journal?limit=100${eqAmp}`),
-        apiGet<BankAccount[]>(`/treasury/banks${eq}`),
-        apiGet<BankMovement[]>(`/treasury/bank-movements?limit=120${eqAmp}`),
-        apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`),
-        apiGet<DeliveryNote[]>(`/treasury/delivery-notes${eq}`),
-        apiGet<Warehouse[]>(`/treasury/warehouses${eq}`).catch(() => [] as Warehouse[]),
-        apiGet<Case[]>('/cases').catch(() => [] as Case[]),
-        apiGet<CaseDefinition[]>('/case-definitions').catch(() => [] as CaseDefinition[]),
-      ]);
-      if (reqId !== requestSeqRef.current) return null;
-      setSummary(sum);
-      setAccounts(accs);
-      setMappings(maps);
-      setFiscalConfig(fcfg);
-      setProducts(prods);
-      setWarehouses(Array.isArray(whs) ? whs : []);
-      setMovements(movs);
-      setOrders(ords);
-      setInvoices(invs);
-      setPayments(pays);
-      setJournal(jrn);
-      setCompanies(comps);
-      setBanks(bks);
-      setBankMovements(bmovs);
-      setBudgets(buds);
-      setDeliveryNotes(dnotes);
-      setCases(cs);
-      setCaseDefs(defs);
-      return { invs };
-    } catch (e) {
-      if (reqId !== requestSeqRef.current) return null;
-      setError(e instanceof ApiError ? e.message : 'No se pudo cargar Pagos y tesorería');
-      return null;
-    } finally {
-      if (reqId === requestSeqRef.current) {
-        setLoading(false);
-        setSwitchingCompany(false);
+      try {
+        if (targetTab === 'cuentas') {
+          const [pays, buds] = await Promise.all([
+            apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
+            apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setPayments(pays);
+          setBudgets(buds);
+        } else if (targetTab === 'presupuestos') {
+          const buds = await apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`);
+          if (reqId !== requestSeqRef.current) return;
+          setBudgets(buds);
+        } else if (targetTab === 'bancos') {
+          const [bmovs, pays] = await Promise.all([
+            apiGet<BankMovement[]>(`/treasury/bank-movements?limit=120${eqAmp}`),
+            apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setBankMovements(bmovs);
+          setPayments(pays);
+        } else if (targetTab === 'inventario') {
+          const [movs, whs] = await Promise.all([
+            apiGet<InventoryMovement[]>(`/treasury/inventory/movements?limit=120${eqAmp}`),
+            apiGet<Warehouse[]>(`/treasury/warehouses${eq}`).catch(() => [] as Warehouse[]),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setMovements(movs);
+          setWarehouses(Array.isArray(whs) ? whs : []);
+        } else if (targetTab === 'entregas') {
+          const [dnotes, pays] = await Promise.all([
+            apiGet<DeliveryNote[]>(`/treasury/delivery-notes${eq}`),
+            apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setDeliveryNotes(dnotes);
+          setPayments(pays);
+        } else if (targetTab === 'contabilidad') {
+          const [maps, jrn] = await Promise.all([
+            apiGet<AccountingMapping[]>(`/treasury/mappings${eq}`),
+            apiGet<JournalEntry[]>(`/treasury/journal?limit=100${eqAmp}`),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setMappings(maps);
+          setJournal(jrn);
+        }
+        loadedTabsRef.current.add(targetTab);
+      } catch (e) {
+        if (reqId !== requestSeqRef.current) return;
+        setError(e instanceof ApiError ? e.message : 'No se pudo cargar la pestaña seleccionada');
       }
-    }
-  }, [selectedCompanyId]);
+    },
+    [],
+  );
+
+  const loadAll = useCallback(
+    async (overrideCompanyId?: string) => {
+      const reqId = ++requestSeqRef.current;
+      setError(null);
+      try {
+        const comps =
+          companiesRef.current.length > 0
+            ? companiesRef.current
+            : await apiGet<TreasuryCompany[]>('/treasury/companies');
+        if (reqId !== requestSeqRef.current) return null;
+        companiesRef.current = comps;
+
+        const candidate = overrideCompanyId ?? selectedCompanyId;
+        const validCandidate = comps.find((c) => c.id === candidate && c.activa);
+        const fallback = comps.find((c) => c.activa) ?? comps[0];
+        const effectiveId = validCandidate?.id ?? fallback?.id ?? '';
+
+        if (effectiveId && effectiveId !== selectedCompanyId) {
+          setSelectedCompanyId(effectiveId);
+        }
+        if (effectiveId && typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(STORAGE_COMPANY_KEY, effectiveId);
+          } catch {
+            // almacenamiento no disponible
+          }
+        }
+
+        const eq = effectiveId ? `?empresa_id=${encodeURIComponent(effectiveId)}` : '';
+        const shouldLoadCases = !casesLoadedRef.current;
+
+        const corePromise = Promise.all([
+          apiGet<TreasurySummary>(`/treasury/summary${eq}`),
+          apiGet<Account[]>(`/treasury/accounts${eq}`),
+          apiGet<FiscalConfig>(`/treasury/fiscal-config${eq}`),
+          apiGet<Product[]>(`/treasury/products${eq}`),
+          apiGet<TreasuryOrder[]>(`/treasury/orders${eq}`),
+          apiGet<FiscalInvoice[]>(`/treasury/invoices${eq}`),
+          apiGet<BankAccount[]>(`/treasury/banks${eq}`),
+          shouldLoadCases ? apiGet<Case[]>('/cases').catch(() => [] as Case[]) : Promise.resolve(null),
+          shouldLoadCases
+            ? apiGet<CaseDefinition[]>('/case-definitions').catch(() => [] as CaseDefinition[])
+            : Promise.resolve(null),
+        ]);
+
+        loadedCompanyRef.current = effectiveId;
+        loadedTabsRef.current = new Set();
+        const currentTab = activeTabRef.current;
+
+        const [[sum, accs, fcfg, prods, ords, invs, bks, cs, defs]] = await Promise.all([
+          corePromise,
+          loadTabExtras(currentTab, effectiveId, reqId, true),
+        ]);
+        if (reqId !== requestSeqRef.current) return null;
+
+        setSummary(sum);
+        setAccounts(accs);
+        setFiscalConfig(fcfg);
+        setProducts(prods);
+        setOrders(ords);
+        setInvoices(invs);
+        setCompanies(comps);
+        setBanks(bks);
+        if (cs !== null) setCases(cs);
+        if (defs !== null) setCaseDefs(defs);
+        if (shouldLoadCases) casesLoadedRef.current = true;
+        return { invs };
+      } catch (e) {
+        if (reqId !== requestSeqRef.current) return null;
+        setError(e instanceof ApiError ? e.message : 'No se pudo cargar Pagos y tesorería');
+        return null;
+      } finally {
+        if (reqId === requestSeqRef.current) {
+          setLoading(false);
+          setSwitchingCompany(false);
+        }
+      }
+    },
+    [selectedCompanyId, loadTabExtras],
+  );
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (loading) return;
+    const effectiveId = loadedCompanyRef.current || selectedCompanyId;
+    if (!effectiveId && companiesRef.current.length === 0) return;
+    void loadTabExtras(tab, effectiveId, requestSeqRef.current, false);
+  }, [tab, loading, selectedCompanyId, loadTabExtras]);
 
   function handleCompanyChange(nextId: string) {
     if (!nextId || nextId === selectedCompanyId) return;

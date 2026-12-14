@@ -665,4 +665,22 @@ describe('PaymentsPage', () => {
       ),
     );
   });
+
+  it('carga de forma diferida por pestaña sin disparar endpoints de contabilidad o bancos al abrir Órdenes', async () => {
+    renderPayments();
+    await screen.findByText('Pagos y tesorería');
+
+    const initialCalls = apiMock.apiGet.mock.calls.map(([p]) => String(p));
+    expect(initialCalls.some((p) => p.startsWith('/treasury/summary'))).toBe(true);
+    expect(initialCalls.some((p) => p.startsWith('/treasury/journal'))).toBe(false);
+    expect(initialCalls.some((p) => p.startsWith('/treasury/bank-movements'))).toBe(false);
+    expect(initialCalls.some((p) => p.startsWith('/treasury/delivery-notes'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Contabilidad y mapeo/i }));
+    await waitFor(() =>
+      expect(apiMock.apiGet).toHaveBeenCalledWith(
+        '/treasury/journal?limit=100&empresa_id=comp-1',
+      ),
+    );
+  });
 });

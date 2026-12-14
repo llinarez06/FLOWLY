@@ -77,6 +77,7 @@ export function PaymentsPage() {
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>(() => {
     const fromUrl = searchParams.get('company');
     if (fromUrl) return fromUrl;
+    if (me?.sucursal_empresa_id) return me.sucursal_empresa_id;
     if (typeof window !== 'undefined') {
       try {
         return window.localStorage.getItem(STORAGE_COMPANY_KEY) ?? '';
@@ -252,6 +253,12 @@ export function PaymentsPage() {
       setMode('venta');
       setTab('pos');
     }
+    if (me.sucursal_empresa_id) {
+      if (me.sucursal_empresa_id !== selectedCompanyId) {
+        setSelectedCompanyId(me.sucursal_empresa_id);
+      }
+      return;
+    }
     void apiGet<Branch[]>('/treasury/branches?all_companies=true')
       .then((allBrs) => {
         const mine = allBrs.find((b) => b.id === me.sucursal_id);
@@ -262,7 +269,7 @@ export function PaymentsPage() {
       .catch(() => {
         // sin permisos para listar todas las sucursales
       });
-  }, [me?.sucursal_id, searchParams, selectedCompanyId]);
+  }, [me?.sucursal_id, me?.sucursal_empresa_id, searchParams, selectedCompanyId]);
 
   const activeTabRef = useRef<MainTab>(tab);
   activeTabRef.current = tab;

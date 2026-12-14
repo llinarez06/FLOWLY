@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiForm, apiGet, apiPost, download } from '../../core/api';
+import { useAuth } from '../../core/auth';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case, type CaseDefinition } from '../../core/taxonomy';
@@ -13,6 +14,7 @@ import {
   type AccountingMapping,
   type BankAccount,
   type BankMovement,
+  type Branch,
   type DeliveryNote,
   type FiscalConfig,
   type FiscalInvoice,
@@ -38,8 +40,10 @@ import { DeliveryNotesTab } from './DeliveryNotesTab';
 import { FiscalBillingTab } from './FiscalBillingTab';
 import { InventoryTab } from './InventoryTab';
 import { InvoiceModal } from './InvoiceModal';
+import { PosTab } from './PosTab';
 
 type MainTab =
+  | 'pos'
   | 'ordenes'
   | 'cuentas'
   | 'presupuestos'
@@ -68,6 +72,7 @@ function extractRif(item: Case): string {
 const STORAGE_COMPANY_KEY = 'flowly.treasury.companyId';
 
 export function PaymentsPage() {
+  const me = useAuth((s) => s.me);
   const [searchParams, setSearchParams] = useSearchParams();
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>(() => {
     const fromUrl = searchParams.get('company');
@@ -86,12 +91,16 @@ export function PaymentsPage() {
   const casesLoadedRef = useRef(false);
   const loadedTabsRef = useRef<Set<MainTab>>(new Set());
   const loadedCompanyRef = useRef<string>('');
+  const branchAutoOpenedRef = useRef(false);
   const [switchingCompany, setSwitchingCompany] = useState(false);
 
-  const [mode, setMode] = useState<TreasuryMode>('compra');
+  const [mode, setMode] = useState<TreasuryMode>(() =>
+    me?.sucursal_id || searchParams.get('tab') === 'pos' ? 'venta' : 'compra',
+  );
   const [tab, setTab] = useState<MainTab>(() => {
     const t = searchParams.get('tab');
     const valid: MainTab[] = [
+      'pos',
       'ordenes',
       'cuentas',
       'presupuestos',
@@ -101,7 +110,8 @@ export function PaymentsPage() {
       'entregas',
       'contabilidad',
     ];
-    return t && valid.includes(t as MainTab) ? (t as MainTab) : 'ordenes';
+    if (t && valid.includes(t as MainTab)) return t as MainTab;
+    return me?.sucursal_id ? 'pos' : 'ordenes';
   });
   const initialWarehouseFilter = searchParams.get('warehouse') ?? '';
 
@@ -111,6 +121,7 @@ export function PaymentsPage() {
   const [fiscalConfig, setFiscalConfig] = useState<FiscalConfig | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [movements, setMovements] = useState<InventoryMovement[]>([]);
   const [orders, setOrders] = useState<TreasuryOrder[]>([]);
   const [invoices, setInvoices] = useState<FiscalInvoice[]>([]);
@@ -139,7 +150,7 @@ export function PaymentsPage() {
     setExportingFmt(fmt);
     setError(null);
     try {
-      const section = exportScope === 'resumen' ? 'resumen' : tab;
+      const section = exportScope === 'resumen' ? 'resumen' : tab === 'pos' ? 'cuentas' : tab;
       const params = new URLSearchParams({ section, format: fmt });
       if (selectedCompanyId) params.set('empresa_id', selectedCompanyId);
       const blob = await download(`/treasury/export?${params.toString()}`);
@@ -232,6 +243,26 @@ export function PaymentsPage() {
     }
   }, [searchParams, selectedCompanyId]);
 
+  // Para perfiles de Sucursal / Tienda, abre automáticamente POS / Caja en la empresa de su sucursal
+  useEffect(() => {
+    if (!me?.sucursal_id || branchAutoOpenedRef.current) return;
+    branchAutoOpenedRef.current = true;
+    if (!searchParams.get('tab')) {
+      setMode('venta');
+      setTab('pos');
+    }
+    void apiGet<Branch[]>('/treasury/branches?all_companies=true')
+      .then((allBrs) => {
+        const mine = allBrs.find((b) => b.id === me.sucursal_id);
+        if (mine?.empresa_id && mine.empresa_id !== selectedCompanyId) {
+          setSelectedCompanyId(mine.empresa_id);
+        }
+      })
+      .catch(() => {
+        // sin permisos para listar todas las sucursales
+      });
+  }, [me?.sucursal_id, searchParams, selectedCompanyId]);
+
   const activeTabRef = useRef<MainTab>(tab);
   activeTabRef.current = tab;
 
@@ -243,7 +274,15 @@ export function PaymentsPage() {
       const eq = effectiveId ? `?empresa_id=${encodeURIComponent(effectiveId)}` : '';
       const eqAmp = effectiveId ? `&empresa_id=${encodeURIComponent(effectiveId)}` : '';
       try {
-        if (targetTab === 'cuentas') {
+        if (targetTab === 'pos') {
+          const [brs, whs] = await Promise.all([
+            apiGet<Branch[]>(`/treasury/branches${eq}`).catch(() => [] as Branch[]),
+            apiGet<Warehouse[]>(`/treasury/warehouses${eq}`).catch(() => [] as Warehouse[]),
+          ]);
+          if (reqId !== requestSeqRef.current) return;
+          setBranches(Array.isArray(brs) ? brs : []);
+          setWarehouses(Array.isArray(whs) ? whs : []);
+        } else if (targetTab === 'cuentas') {
           const [pays, buds] = await Promise.all([
             apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
             apiGet<SupplierBudget[]>(`/treasury/budgets${eq}`),
@@ -729,7 +768,7 @@ export function PaymentsPage() {
     const firstAcc = bankAccounts[0];
     const firstBank = firstAcc ? banks.find((b) => b.cuenta_contable_id === firstAcc.id) : undefined;
     const nextTranche =
-      invoice.condicion_pago === 'credito'
+      invoice.condicion_pago === 'credito' || invoice.condicion_pago === 'cashea'
         ? (invoice.plan_cuotas ?? []).find((t) => t.estado !== 'pagada')
         : undefined;
     setPayingInvoice(invoice);
@@ -796,7 +835,10 @@ export function PaymentsPage() {
         factura_id: payingInvoice.id,
         cuenta_banco_id: payBankId,
         presupuesto_id: payingInvoice.modo === 'compra' ? payBudgetId || null : null,
-        cuota_numero: payingInvoice.condicion_pago === 'credito' ? payCuotaNumero : null,
+        cuota_numero:
+          payingInvoice.condicion_pago === 'credito' || payingInvoice.condicion_pago === 'cashea'
+            ? payCuotaNumero
+            : null,
         fecha_pago: payDate || null,
         monto: amount,
         metodo: payMethod,
@@ -1054,6 +1096,19 @@ export function PaymentsPage() {
             <button
               type="button"
               role="tab"
+              aria-selected={tab === 'pos'}
+              className={`tab${tab === 'pos' ? ' on' : ''}`}
+              onClick={() => {
+                setMode('venta');
+                setTab('pos');
+              }}
+            >
+              <Icon name="shopping-cart" size={15} />
+              POS / Caja
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={tab === 'ordenes'}
               className={`tab${tab === 'ordenes' ? ' on' : ''}`}
               onClick={() => setTab('ordenes')}
@@ -1134,6 +1189,31 @@ export function PaymentsPage() {
             </button>
           </div>
 
+          {tab === 'pos' && (
+            <PosTab
+              companyId={selectedCompanyId}
+              companyName={activeCompany?.nombre ?? ''}
+              currency={currency}
+              userBranchId={me?.sucursal_id ?? null}
+              branches={branches}
+              warehouses={warehouses}
+              products={products}
+              cases={cases}
+              banks={banks}
+              accounts={accounts}
+              fiscalConfig={fiscalConfig}
+              onRefresh={async () => {
+                await loadAll();
+              }}
+              onNotice={setNotice}
+              onOpenInvoice={(inv) => setViewingInvoice(inv)}
+              onGoToCxc={() => {
+                setMode('venta');
+                setTab('cuentas');
+              }}
+            />
+          )}
+
           {tab === 'ordenes' && (
             <div className="card table-card">
               <div className="table-head">
@@ -1177,8 +1257,8 @@ export function PaymentsPage() {
                             <div>{ord.codigo}</div>
                             {ord.modo === 'venta' && (
                               <div className="cell-sub">
-                                {ord.condicion_pago === 'credito'
-                                  ? `Crédito · Inicial ${ord.porcentaje_pago_inicial ?? '0'}% + ${ord.cantidad_cuotas ?? 0} cuotas`
+                                {ord.condicion_pago === 'credito' || ord.condicion_pago === 'cashea'
+                                  ? `${ord.condicion_pago === 'cashea' ? 'Cashea' : 'Crédito'} · Inicial ${ord.porcentaje_pago_inicial ?? '0'}% + ${ord.cantidad_cuotas ?? 0} cuotas`
                                   : 'Al contado'}
                               </div>
                             )}
@@ -1382,12 +1462,14 @@ export function PaymentsPage() {
                                 </span>
                                 {inv.modo === 'venta' && (
                                   <span className="cell-sub">
-                                    {inv.condicion_pago === 'credito'
-                                      ? `Crédito · Inicial ${inv.porcentaje_pago_inicial ?? '0'}% + ${inv.cantidad_cuotas ?? 0} cuotas`
+                                    {inv.condicion_pago === 'credito' ||
+                                    inv.condicion_pago === 'cashea'
+                                      ? `${inv.condicion_pago === 'cashea' ? 'Cashea' : 'Crédito'} · Inicial ${inv.porcentaje_pago_inicial ?? '0'}% + ${inv.cantidad_cuotas ?? 0} cuotas`
                                       : 'Al contado'}
                                   </span>
                                 )}
-                                {inv.condicion_pago === 'credito' &&
+                                {(inv.condicion_pago === 'credito' ||
+                                  inv.condicion_pago === 'cashea') &&
                                   (inv.plan_cuotas?.length ?? 0) > 0 && (
                                     <span className="cell-sub">
                                       {inv.plan_cuotas!.filter((t) => t.estado === 'pagada').length}
@@ -2272,12 +2354,14 @@ export function PaymentsPage() {
             </div>
 
             {payingInvoice.modo === 'venta' &&
-              payingInvoice.condicion_pago === 'credito' &&
+              (payingInvoice.condicion_pago === 'credito' ||
+                payingInvoice.condicion_pago === 'cashea') &&
               (payingInvoice.plan_cuotas?.length ?? 0) > 0 && (
                 <div className="columns-editor">
                   <div className="columns-head">
                     <span>
-                      Plan de crédito ({payingInvoice.cantidad_cuotas ?? 0} cuotas · Inicial{' '}
+                      Plan {payingInvoice.condicion_pago === 'cashea' ? 'Cashea' : 'de crédito'} (
+                      {payingInvoice.cantidad_cuotas ?? 0} cuotas · Inicial{' '}
                       {payingInvoice.porcentaje_pago_inicial ?? '0'}%)
                     </span>
                     <button

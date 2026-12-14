@@ -21,6 +21,7 @@ PaymentMethod = Literal[
     "punto_venta",
     "cheque",
     "tarjeta",
+    "cashea",
 ]
 MappingProcess = Literal[
     "compra",
@@ -174,6 +175,7 @@ class BranchCreate(BaseModel):
     ubicacion: str = Field(min_length=2, max_length=500)
     telefono: str = Field(default="", max_length=64)
     responsable: str = Field(default="", max_length=160)
+    almacen_id: UUID | None = None
     activa: bool = True
 
 
@@ -183,6 +185,7 @@ class BranchUpdate(BaseModel):
     ubicacion: str | None = Field(default=None, min_length=2, max_length=500)
     telefono: str | None = Field(default=None, max_length=64)
     responsable: str | None = Field(default=None, max_length=160)
+    almacen_id: UUID | None = None
     activa: bool | None = None
 
 
@@ -190,6 +193,9 @@ class BranchRead(BaseModel):
     id: UUID
     empresa_id: UUID
     empresa_nombre: str
+    almacen_id: UUID | None = None
+    almacen_nombre: str | None = None
+    almacen_ubicacion: str | None = None
     codigo: str
     nombre: str
     tipo: str
@@ -289,7 +295,7 @@ class OrderItemInput(BaseModel):
     aplica_iva: bool | None = None
 
 
-PaymentCondition = Literal["contado", "credito"]
+PaymentCondition = Literal["contado", "credito", "cashea"]
 
 
 class OrderCreate(BaseModel):
@@ -745,3 +751,44 @@ class DeliveryNoteRead(BaseModel):
     documento_categoria_nombre: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+# --- Punto de Venta (POS / Caja para Sucursales y Tiendas) -------------------
+class PosCartItemInput(BaseModel):
+    producto_id: UUID
+    cantidad: Decimal = Field(gt=Decimal("0"))
+    precio_unitario: Decimal | None = Field(default=None, ge=Decimal("0"))
+    aplica_iva: bool | None = None
+
+
+class PosCheckoutRequest(BaseModel):
+    sucursal_id: UUID | None = None
+    almacen_id: UUID | None = None
+    caso_id: UUID | None = None
+    contraparte_nombre: str | None = Field(default=None, max_length=200)
+    contraparte_rif: str = Field(default="", max_length=32)
+    direccion_entrega: str = ""
+    items: list[PosCartItemInput] = Field(min_length=1)
+    condicion_pago: PaymentCondition = "contado"
+    metodo_pago: PaymentMethod = "efectivo"
+    cuenta_banco_id: UUID | None = None
+    referencia: str = Field(default="", max_length=128)
+    porcentaje_pago_inicial: Decimal = Field(
+        default=Decimal("0"), ge=Decimal("0"), lt=Decimal("100")
+    )
+    cantidad_cuotas: int = Field(default=0, ge=0, le=60)
+    cobrar_inicial_ahora: bool = True
+    fecha_emision: date | None = None
+    fecha_vencimiento: date | None = None
+    notas: str | None = Field(default=None, max_length=1000)
+
+
+class PosCheckoutResponse(BaseModel):
+    order: OrderRead
+    invoice: InvoiceRead
+    payment: PaymentRead | None = None
+    sucursal_id: UUID | None = None
+    sucursal_nombre: str | None = None
+    almacen_id: UUID | None = None
+    almacen_nombre: str | None = None
+    stock_rebajado: bool = True

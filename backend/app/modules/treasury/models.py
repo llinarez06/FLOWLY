@@ -210,6 +210,11 @@ class Branch(Base):
         ForeignKey("tesoreria_empresas.id", ondelete="CASCADE"),
         nullable=False,
     )
+    almacen_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("inventario_almacenes.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     codigo: Mapped[str] = mapped_column(String(32), nullable=False)
     nombre: Mapped[str] = mapped_column(String(160), nullable=False)
     tipo: Mapped[str] = mapped_column(String(24), nullable=False, default="sucursal")
@@ -225,6 +230,7 @@ class Branch(Base):
     )
 
     empresa: Mapped[TreasuryCompany | None] = relationship(lazy="joined")
+    almacen: Mapped[Warehouse | None] = relationship(lazy="joined")
 
 
 class Product(Base):
@@ -466,8 +472,8 @@ def build_credit_schedule(
     fecha_emision: date,
     fecha_vencimiento: date | None,
 ) -> list[dict[str, Any]]:
-    """Cronograma FIFO determinístico de pago inicial y cuotas para una factura a crédito."""
-    if condicion_pago != "credito" or cantidad_cuotas <= 0:
+    """Cronograma FIFO determinístico de pago inicial y cuotas (crédito o Cashea)."""
+    if condicion_pago not in ("credito", "cashea") or cantidad_cuotas <= 0:
         return []
 
     q2 = Decimal("0.01")

@@ -1,7 +1,7 @@
 /** Tipos y utilidades del módulo Pagos y tesorería (inventario, facturación fiscal y contabilidad). */
 
 export type TreasuryMode = 'compra' | 'venta';
-export type PaymentCondition = 'contado' | 'credito';
+export type PaymentCondition = 'contado' | 'credito' | 'cashea';
 export type AccountType = 'activo' | 'pasivo' | 'patrimonio' | 'ingreso' | 'gasto';
 export type AccountNature = 'deudora' | 'acreedora';
 export type PaymentMethod =
@@ -12,7 +12,8 @@ export type PaymentMethod =
   | 'zelle'
   | 'punto_venta'
   | 'tarjeta'
-  | 'cheque';
+  | 'cheque'
+  | 'cashea';
 export type MappingProcess =
   | 'compra'
   | 'pago_proveedor'
@@ -107,6 +108,9 @@ export type Branch = {
   id: string;
   empresa_id: string;
   empresa_nombre: string;
+  almacen_id?: string | null;
+  almacen_nombre?: string | null;
+  almacen_ubicacion?: string | null;
   codigo: string;
   nombre: string;
   tipo: BranchType;
@@ -496,6 +500,18 @@ export const METHOD_LABEL: Record<PaymentMethod, string> = {
   punto_venta: 'Punto de venta',
   tarjeta: 'Tarjeta',
   cheque: 'Cheque',
+  cashea: 'Cashea',
+};
+
+export type PosCheckoutResponse = {
+  order: TreasuryOrder;
+  invoice: FiscalInvoice;
+  payment: PaymentRecord | null;
+  sucursal_id: string | null;
+  sucursal_nombre: string | null;
+  almacen_id: string | null;
+  almacen_nombre: string | null;
+  stock_rebajado: boolean;
 };
 
 export const MOVEMENT_LABEL: Record<

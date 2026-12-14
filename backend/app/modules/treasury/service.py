@@ -67,6 +67,7 @@ from app.modules.treasury.schemas import (
     OrderCreate,
     OrderInvoiceRequest,
     PaymentCreate,
+    PosCheckoutRequest,
     ProductCreate,
     ProductUpdate,
     StockAdjustCreate,
@@ -1156,6 +1157,9 @@ def _serialize_branch(
         "id": branch.id,
         "empresa_id": branch.empresa_id,
         "empresa_nombre": empresa_nombre,
+        "almacen_id": branch.almacen_id,
+        "almacen_nombre": branch.almacen.nombre if branch.almacen else None,
+        "almacen_ubicacion": branch.almacen.ubicacion if branch.almacen else None,
         "codigo": branch.codigo,
         "nombre": branch.nombre,
         "tipo": branch.tipo,
@@ -1228,9 +1232,11 @@ def create_branch(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Ya existe una sucursal o tienda con el código {codigo} en esta empresa",
         )
+    warehouse = _resolve_warehouse(db, tenant_id, company.id, payload.almacen_id)
     branch = Branch(
         tenant_id=tenant_id,
         empresa_id=company.id,
+        almacen_id=warehouse.id if warehouse else None,
         codigo=codigo,
         nombre=payload.nombre.strip(),
         tipo=payload.tipo,
@@ -1280,6 +1286,9 @@ def update_branch(
         branch.telefono = payload.telefono.strip()
     if payload.responsable is not None:
         branch.responsable = payload.responsable.strip()
+    if "almacen_id" in payload.model_fields_set:
+        warehouse = _resolve_warehouse(db, tenant_id, branch.empresa_id, payload.almacen_id)
+        branch.almacen_id = warehouse.id if warehouse else None
     if payload.activa is not None:
         branch.activa = payload.activa
     audit.record_by(
@@ -1674,13 +1683,13 @@ def _normalize_payment_terms(
     porcentaje_pago_inicial: Decimal,
     total: Decimal,
 ) -> tuple[str, int, Decimal, Decimal]:
-    """Valida y calcula la condición de pago (contado vs crédito con inicial y cuotas)."""
-    if modo != "venta" or condicion_pago != "credito":
+    """Valida y calcula la condición de pago (contado vs crédito/Cashea con inicial y cuotas)."""
+    if modo != "venta" or condicion_pago not in ("credito", "cashea"):
         return "contado", 0, Decimal("0.00"), Decimal("0.00")
     if cantidad_cuotas < 1 or cantidad_cuotas > 60:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="En una orden de venta a crédito debe definir entre 1 y 60 cuotas",
+            detail="En una venta a crédito o Cashea debe definir entre 1 y 60 cuotas",
         )
     pct = _q2(porcentaje_pago_inicial)
     if pct < Decimal("0.00") or pct >= Decimal("100.00"):
@@ -1689,7 +1698,7 @@ def _normalize_payment_terms(
             detail="El porcentaje de pago inicial debe estar entre 0% y menos de 100%",
         )
     monto_inicial = _q2(total * pct / Decimal("100"))
-    return "credito", int(cantidad_cuotas), pct, monto_inicial
+    return condicion_pago, int(cantidad_cuotas), pct, monto_inicial
 
 
 def create_order(
@@ -2505,7 +2514,7 @@ def register_payment(
     prov_datos = (payload.proveedor_datos or "").strip() or None
 
     inferred_cuota = payload.cuota_numero
-    if inferred_cuota is None and invoice.condicion_pago == "credito":
+    if inferred_cuota is None and invoice.condicion_pago in ("credito", "cashea"):
         for tramo in invoice.plan_cuotas:
             if tramo["estado"] != "pagada":
                 inferred_cuota = int(tramo["numero"])
@@ -4925,3 +4934,425 @@ def _dispatch_payment_email(
             "estado": invoice.estado_pago,
         },
     )
+
+
+# --- Punto de Venta (POS / Caja) para Sucursales y Tiendas -------------------
+def _extract_case_str(datos: dict[str, Any] | None, keys: tuple[str, ...]) -> str:
+    if not isinstance(datos, dict):
+        return ""
+    for k in keys:
+        val = datos.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def create_pos_sale(
+    db: Session,
+    tenant_id: UUID,
+    payload: PosCheckoutRequest,
+    actor: Actor,
+    *,
+    empresa_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Ejecuta una venta POS desde caja: rebaja stock, factura, abre CxC y cobra si aplica."""
+    actor_branch_id: UUID | None = getattr(actor, "sucursal_id", None)
+    branch: Branch | None = None
+    warehouse: Warehouse | None = None
+
+    if actor_branch_id is not None:
+        branch = db.execute(
+            select(Branch).where(Branch.tenant_id == tenant_id, Branch.id == actor_branch_id)
+        ).unique().scalar_one_or_none()
+        if branch is None or not branch.activa:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="La sucursal o tienda asignada a tu usuario no está activa",
+            )
+        company = ensure_defaults(db, tenant_id, branch.empresa_id)
+        emp_id = company.id
+        if branch.almacen_id is not None:
+            warehouse = _resolve_warehouse(db, tenant_id, emp_id, branch.almacen_id)
+        elif payload.almacen_id is not None:
+            warehouse = _resolve_warehouse(db, tenant_id, emp_id, payload.almacen_id)
+    elif payload.sucursal_id is not None:
+        branch = db.execute(
+            select(Branch).where(
+                Branch.tenant_id == tenant_id, Branch.id == payload.sucursal_id
+            )
+        ).unique().scalar_one_or_none()
+        if branch is None or not branch.activa:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Sucursal o tienda no encontrada o inactiva",
+            )
+        company = ensure_defaults(db, tenant_id, branch.empresa_id)
+        emp_id = company.id
+        if payload.almacen_id is not None:
+            warehouse = _resolve_warehouse(db, tenant_id, emp_id, payload.almacen_id)
+        elif branch.almacen_id is not None:
+            warehouse = _resolve_warehouse(db, tenant_id, emp_id, branch.almacen_id)
+    else:
+        company = ensure_defaults(db, tenant_id, empresa_id)
+        emp_id = company.id
+        if payload.almacen_id is not None:
+            warehouse = _resolve_warehouse(db, tenant_id, emp_id, payload.almacen_id)
+
+    # Resolver cliente registrado en el sistema (Casos y expedientes)
+    case_obj: Case | None = None
+    if payload.caso_id is not None:
+        case_obj = db.execute(
+            select(Case).where(Case.tenant_id == tenant_id, Case.id == payload.caso_id)
+        ).scalar_one_or_none()
+        if case_obj is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Cliente / expediente no encontrado",
+            )
+
+    contraparte_nombre = (payload.contraparte_nombre or "").strip() or (
+        case_obj.nombre if case_obj else ""
+    )
+    if len(contraparte_nombre) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Seleccione un cliente registrado o indique el nombre del cliente",
+        )
+    contraparte_rif = payload.contraparte_rif.strip() or _extract_case_str(
+        case_obj.datos if case_obj else None,
+        ("rif", "RIF", "cedula", "identificacion", "documento"),
+    )
+    direccion_entrega = payload.direccion_entrega.strip() or _extract_case_str(
+        case_obj.datos if case_obj else None,
+        ("direccion", "direccion_fiscal", "domicilio"),
+    )
+
+    cfg = db.execute(
+        select(FiscalConfig).where(
+            FiscalConfig.tenant_id == tenant_id, FiscalConfig.empresa_id == emp_id
+        )
+    ).scalar_one()
+    iva_rate = cfg.alicuota_iva / Decimal("100")
+
+    # Bloquear productos, validar almacén/sucursal y stock acumulado
+    locked_products: dict[UUID, Product] = {}
+    requested_qty_by_prod: dict[UUID, Decimal] = {}
+    items_data: list[dict[str, Any]] = []
+    stock_deductions: list[tuple[Product, Decimal, Decimal]] = []
+    subtotal_gravado = Decimal("0.00")
+    subtotal_exento = Decimal("0.00")
+    monto_iva = Decimal("0.00")
+
+    for row in payload.items:
+        prod = locked_products.get(row.producto_id)
+        if prod is None:
+            prod = db.execute(
+                select(Product)
+                .where(
+                    Product.tenant_id == tenant_id,
+                    Product.empresa_id == emp_id,
+                    Product.id == row.producto_id,
+                )
+                .with_for_update(of=Product)
+            ).scalar_one_or_none()
+            if prod is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Producto no encontrado en el inventario de esta empresa",
+                )
+            if not prod.activo:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"El producto «{prod.nombre}» está inactivo",
+                )
+            if warehouse is not None and prod.almacen_id != warehouse.id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"El producto «{prod.nombre}» no pertenece al almacén "
+                        f"«{warehouse.nombre}»"
+                    ),
+                )
+            locked_products[row.producto_id] = prod
+
+        qty = _q3(row.cantidad)
+        cum_qty = _q3(requested_qty_by_prod.get(prod.id, Decimal("0")) + qty)
+        if prod.stock_actual < cum_qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuficiente para «{prod.nombre}» ({prod.sku}): "
+                    f"disponible {prod.stock_actual}, solicitado {cum_qty}"
+                ),
+            )
+        requested_qty_by_prod[prod.id] = cum_qty
+
+        unit_price = (
+            _q2(row.precio_unitario) if row.precio_unitario is not None else prod.precio_venta
+        )
+        applies_iva = prod.aplica_iva if row.aplica_iva is None else row.aplica_iva
+        line_sub = _q2(qty * unit_price)
+        line_iva = _q2(line_sub * iva_rate) if applies_iva else Decimal("0.00")
+        line_total = _q2(line_sub + line_iva)
+        if applies_iva:
+            subtotal_gravado += line_sub
+        else:
+            subtotal_exento += line_sub
+        monto_iva += line_iva
+        stock_deductions.append((prod, qty, prod.costo_unitario))
+        items_data.append(
+            {
+                "producto_id": str(prod.id),
+                "sku": prod.sku,
+                "nombre": prod.nombre,
+                "unidad": prod.unidad,
+                "cantidad": str(qty),
+                "precio_unitario": str(unit_price),
+                "costo_unitario": str(prod.costo_unitario),
+                "aplica_iva": applies_iva,
+                "subtotal": str(line_sub),
+                "iva": str(line_iva),
+                "total": str(line_total),
+            }
+        )
+
+    total = _q2(subtotal_gravado + subtotal_exento + monto_iva)
+    condicion_pago, cantidad_cuotas, pct_inicial, monto_inicial = _normalize_payment_terms(
+        modo="venta",
+        condicion_pago=payload.condicion_pago,
+        cantidad_cuotas=payload.cantidad_cuotas,
+        porcentaje_pago_inicial=payload.porcentaje_pago_inicial,
+        total=total,
+    )
+
+    emision = payload.fecha_emision or date.today()
+    codigo = _next_order_code(db, tenant_id, emp_id, "venta")
+    branch_label = f"{branch.codigo} · {branch.nombre}" if branch else None
+    wh_label = f"{warehouse.codigo} · {warehouse.nombre}" if warehouse else None
+
+    campos_dinamicos: dict[str, Any] = {
+        "Canal": "POS / Caja",
+        "Condición": (
+            "Cashea"
+            if condicion_pago == "cashea"
+            else ("Crédito" if condicion_pago == "credito" else "Contado")
+        ),
+    }
+    if branch_label:
+        campos_dinamicos["Sucursal / Tienda"] = branch_label
+    if wh_label:
+        campos_dinamicos["Almacén"] = wh_label
+
+    notas_parts = ["Venta POS"]
+    if branch_label:
+        notas_parts.append(f"Sucursal: {branch_label}")
+    if wh_label:
+        notas_parts.append(f"Almacén: {wh_label}")
+    if (payload.notas or "").strip():
+        notas_parts.append((payload.notas or "").strip())
+
+    order = TreasuryOrder(
+        tenant_id=tenant_id,
+        empresa_id=emp_id,
+        modo="venta",
+        codigo=codigo,
+        caso_id=case_obj.id if case_obj else None,
+        contraparte_nombre=contraparte_nombre,
+        contraparte_rif=contraparte_rif,
+        fecha_emision=emision,
+        fecha_vencimiento=payload.fecha_vencimiento,
+        estado="pendiente",
+        moneda=cfg.moneda_defecto or company.moneda,
+        subtotal=_q2(subtotal_gravado + subtotal_exento),
+        monto_exento=_q2(subtotal_exento),
+        monto_iva=_q2(monto_iva),
+        total=total,
+        condicion_pago=condicion_pago,
+        cantidad_cuotas=cantidad_cuotas,
+        porcentaje_pago_inicial=pct_inicial,
+        monto_pago_inicial=monto_inicial,
+        items=items_data,
+        notas=" · ".join(notas_parts),
+        creado_por=actor.id,
+    )
+    db.add(order)
+    db.flush()
+
+    # Emitir factura fiscal + asiento de venta (CxC) + archivo en expediente del cliente
+    invoice = _invoice_order_in_tx(
+        db,
+        tenant_id=tenant_id,
+        order=order,
+        req=OrderInvoiceRequest(
+            fecha_emision=emision,
+            fecha_vencimiento=payload.fecha_vencimiento,
+            receptor_direccion=direccion_entrega,
+            campos_dinamicos=campos_dinamicos,
+        ),
+        actor=actor,
+    )
+
+    # Rebajar inventario directamente desde POS + asiento de costo de ventas
+    total_cogs = Decimal("0.00")
+    pos_origin = f" ({branch.nombre})" if branch else ""
+    for prod, qty, unit_cost in stock_deductions:
+        prod.stock_actual = _q3(prod.stock_actual - qty)
+        cost_val = _q2(qty * unit_cost)
+        total_cogs = _q2(total_cogs + cost_val)
+        db.add(
+            InventoryMovement(
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                producto_id=prod.id,
+                tipo="salida_venta",
+                cantidad=qty,
+                costo_unitario=unit_cost,
+                valor_total=cost_val,
+                stock_resultante=prod.stock_actual,
+                referencia_tipo="pos",
+                referencia_id=invoice.id,
+                referencia_codigo=invoice.numero_factura,
+                notas=f"Venta POS{pos_origin} · {contraparte_nombre}",
+                creado_por=actor.id,
+            )
+        )
+
+    if total_cogs > 0:
+        mapping_cogs = _get_mapping(db, tenant_id, emp_id, "costo_venta")
+        _post_journal(
+            db,
+            tenant_id=tenant_id,
+            empresa_id=emp_id,
+            fecha=emision,
+            proceso="costo_venta",
+            descripcion=f"Costo de ventas POS {invoice.numero_factura} · {contraparte_nombre}",
+            referencia_tipo="pos",
+            referencia_id=invoice.id,
+            referencia_codigo=invoice.numero_factura,
+            lines=[
+                (
+                    mapping_cogs.cuenta_debe_id,
+                    f"Costo venta POS {invoice.numero_factura}",
+                    total_cogs,
+                    Decimal("0.00"),
+                ),
+                (
+                    mapping_cogs.cuenta_haber_id,
+                    f"Salida inventario POS {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    total_cogs,
+                ),
+            ],
+            actor=actor,
+        )
+
+    # Cobro inmediato en caja: Contado (100%) o Pago inicial (Cashea / Crédito)
+    collect_amount = Decimal("0.00")
+    if condicion_pago == "contado":
+        collect_amount = total
+    elif payload.cobrar_inicial_ahora and monto_inicial > Decimal("0.00"):
+        collect_amount = monto_inicial
+
+    payment_obj: PaymentRecord | None = None
+    if collect_amount > Decimal("0.00"):
+        ledger_acc_id, bank_obj = _resolve_refund_bank(
+            db, tenant_id, emp_id, payload.cuenta_banco_id
+        )
+        bank_acc = _get_account_or_404(db, tenant_id, ledger_acc_id, empresa_id=emp_id)
+        mapping_cobro = _get_mapping(db, tenant_id, emp_id, "cobro_cliente")
+        ref = payload.referencia.strip() or invoice.numero_factura
+        pay_entry = _post_journal(
+            db,
+            tenant_id=tenant_id,
+            empresa_id=emp_id,
+            fecha=emision,
+            proceso="cobro_cliente",
+            descripcion=f"Cobro POS {contraparte_nombre} · {invoice.numero_factura}",
+            referencia_tipo="pago",
+            referencia_id=invoice.id,
+            referencia_codigo=ref,
+            lines=[
+                (
+                    bank_acc.id,
+                    f"Ingreso POS {bank_acc.nombre} · ref. {ref}",
+                    collect_amount,
+                    Decimal("0.00"),
+                ),
+                (
+                    mapping_cobro.cuenta_haber_id,
+                    f"Cobro POS {contraparte_nombre} · {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    collect_amount,
+                ),
+            ],
+            actor=actor,
+        )
+        pay_notes = (
+            f"Pago inicial {pct_inicial}% ({condicion_pago}) · POS"
+            if condicion_pago in ("credito", "cashea")
+            else "Cobro al contado · POS"
+        )
+        payment_obj = PaymentRecord(
+            tenant_id=tenant_id,
+            empresa_id=emp_id,
+            tipo="cobro_cliente",
+            factura_id=invoice.id,
+            cuenta_banco_id=bank_acc.id,
+            cuota_numero=0 if condicion_pago in ("credito", "cashea") else None,
+            fecha_pago=emision,
+            monto=collect_amount,
+            metodo=payload.metodo_pago,
+            referencia=payload.referencia.strip(),
+            banco_nombre=bank_obj.banco_nombre if bank_obj else bank_acc.nombre,
+            proveedor_nombre=contraparte_nombre,
+            proveedor_rif=contraparte_rif,
+            notas=pay_notes,
+            asiento_id=pay_entry.id,
+            creado_por=actor.id,
+        )
+        db.add(payment_obj)
+        invoice.saldo_pendiente = _q2(invoice.saldo_pendiente - collect_amount)
+        invoice.estado_pago = (
+            "pagada" if invoice.saldo_pendiente == Decimal("0.00") else "parcial"
+        )
+        db.flush()
+
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.venta_pos",
+        "factura",
+        entidad_id=invoice.id,
+        caso_id=invoice.caso_id,
+        descripcion=(
+            f"Venta POS {invoice.numero_factura} ({condicion_pago}) · "
+            f"{contraparte_nombre} · {invoice.total} {invoice.moneda}"
+        ),
+        detalles={
+            "orden_codigo": order.codigo,
+            "sucursal": branch_label,
+            "almacen": wh_label,
+            "condicion_pago": condicion_pago,
+            "metodo_pago": payload.metodo_pago,
+            "cobrado_en_caja": str(collect_amount),
+            "saldo_cxc": str(invoice.saldo_pendiente),
+            "items": len(items_data),
+        },
+    )
+    db.commit()
+    db.refresh(order)
+    db.refresh(invoice)
+    if payment_obj is not None:
+        db.refresh(payment_obj)
+    _dispatch_invoice_email(db, tenant_id, company, invoice)
+
+    return {
+        "order": order,
+        "invoice": invoice,
+        "payment": _serialize_payment(payment_obj) if payment_obj is not None else None,
+        "sucursal_id": branch.id if branch else None,
+        "sucursal_nombre": branch.nombre if branch else None,
+        "almacen_id": warehouse.id if warehouse else None,
+        "almacen_nombre": warehouse.nombre if warehouse else None,
+        "stock_rebajado": True,
+    }

@@ -7,12 +7,14 @@ import {
   type Branch,
   type BranchType,
   type TreasuryCompany,
+  type Warehouse,
 } from '../../core/treasury';
 import { Icon } from '../../components/Icon';
 import { Modal } from '../../components/Modal';
 
 type BranchForm = {
   empresa_id: string;
+  almacen_id: string;
   codigo: string;
   nombre: string;
   tipo: BranchType;
@@ -24,6 +26,7 @@ type BranchForm = {
 
 const EMPTY_FORM: BranchForm = {
   empresa_id: '',
+  almacen_id: '',
   codigo: '',
   nombre: '',
   tipo: 'sucursal',
@@ -36,6 +39,7 @@ const EMPTY_FORM: BranchForm = {
 export function BranchesPage() {
   const [companies, setCompanies] = useState<TreasuryCompany[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,12 +58,14 @@ export function BranchesPage() {
     setLoading(true);
     setError(null);
     try {
-      const [comps, brs] = await Promise.all([
+      const [comps, brs, whs] = await Promise.all([
         apiGet<TreasuryCompany[]>('/treasury/companies'),
         apiGet<Branch[]>('/treasury/branches?all_companies=true'),
+        apiGet<Warehouse[]>('/treasury/warehouses?all_companies=true').catch(() => [] as Warehouse[]),
       ]);
       setCompanies(comps);
       setBranches(brs);
+      setWarehouses(Array.isArray(whs) ? whs : []);
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : 'No se pudieron cargar las sucursales y tiendas',
@@ -109,6 +115,7 @@ export function BranchesPage() {
     setEditing(b);
     setForm({
       empresa_id: b.empresa_id,
+      almacen_id: b.almacen_id ?? '',
       codigo: b.codigo,
       nombre: b.nombre,
       tipo: b.tipo,
@@ -120,6 +127,11 @@ export function BranchesPage() {
     setFormError(null);
     setModalOpen(true);
   }
+
+  const companyWarehouses = useMemo(
+    () => warehouses.filter((w) => w.activo && (!form.empresa_id || w.empresa_id === form.empresa_id)),
+    [warehouses, form.empresa_id],
+  );
 
   async function saveBranch() {
     if (!form.nombre.trim() || !form.ubicacion.trim() || (!editing && !form.codigo.trim())) {
@@ -140,6 +152,7 @@ export function BranchesPage() {
           ubicacion: form.ubicacion.trim(),
           telefono: form.telefono.trim(),
           responsable: form.responsable.trim(),
+          almacen_id: form.almacen_id || null,
           activa: form.activa,
         });
         toast.success(`Sucursal/Tienda «${form.nombre.trim()}» actualizada.`);
@@ -153,6 +166,7 @@ export function BranchesPage() {
             ubicacion: form.ubicacion.trim(),
             telefono: form.telefono.trim(),
             responsable: form.responsable.trim(),
+            almacen_id: form.almacen_id || null,
             activa: form.activa,
           },
         );
@@ -304,6 +318,7 @@ export function BranchesPage() {
                   <th>Código</th>
                   <th>Sucursal / Tienda</th>
                   <th>Empresa</th>
+                  <th>Almacén POS</th>
                   <th>Ubicación</th>
                   <th>Responsable</th>
                   <th className="num">Usuarios</th>
@@ -322,6 +337,18 @@ export function BranchesPage() {
                       </span>
                     </td>
                     <td>{b.empresa_nombre || '—'}</td>
+                    <td>
+                      {b.almacen_nombre ? (
+                        <div>
+                          <div className="cell-main">{b.almacen_nombre}</div>
+                          {b.almacen_ubicacion && (
+                            <div className="cell-sub">{b.almacen_ubicacion}</div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="muted small">Sin almacén fijo</span>
+                      )}
+                    </td>
                     <td>
                       <div>{b.ubicacion || '—'}</div>
                       {b.telefono && <div className="cell-sub">{b.telefono}</div>}
@@ -354,7 +381,7 @@ export function BranchesPage() {
                 ))}
                 {filtered.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="empty">
+                    <td colSpan={9} className="empty">
                       {branches.length === 0
                         ? 'No hay sucursales ni tiendas registradas. Pulsa «Nueva sucursal / tienda» para crear la primera.'
                         : 'Ninguna sucursal o tienda coincide con los filtros.'}
@@ -406,7 +433,9 @@ export function BranchesPage() {
                 Empresa *
                 <select
                   value={form.empresa_id}
-                  onChange={(e) => setForm((f) => ({ ...f, empresa_id: e.target.value }))}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, empresa_id: e.target.value, almacen_id: '' }))
+                  }
                 >
                   <option value="">— Seleccione empresa —</option>
                   {companies.map((c) => (
@@ -417,6 +446,21 @@ export function BranchesPage() {
                 </select>
               </label>
             )}
+
+            <label className="span-2">
+              Almacén asignado (inventario para ventas POS)
+              <select
+                value={form.almacen_id}
+                onChange={(e) => setForm((f) => ({ ...f, almacen_id: e.target.value }))}
+              >
+                <option value="">— Sin almacén fijo (todos los almacenes de la empresa) —</option>
+                {companyWarehouses.map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.codigo} · {w.nombre} {w.ubicacion ? `— ${w.ubicacion}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <label>
               Código *

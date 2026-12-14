@@ -66,7 +66,8 @@ type IconName =
   | 'message-square'
   | 'rotate-ccw'
   | 'fingerprint'
-  | 'table';
+  | 'table'
+  | 'shopping-cart';
 
 const PATHS: Record<IconName, ReactNode> = {
   'file-text': (
@@ -444,6 +445,13 @@ const PATHS: Record<IconName, ReactNode> = {
       <rect width="18" height="18" x="3" y="3" rx="2" />
       <path d="M3 9h18" />
       <path d="M3 15h18" />
+    </>
+  ),
+  'shopping-cart': (
+    <>
+      <circle cx="8" cy="21" r="1" />
+      <circle cx="19" cy="21" r="1" />
+      <path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12" />
     </>
   ),
 };

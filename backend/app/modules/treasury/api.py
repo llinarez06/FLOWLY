@@ -51,6 +51,8 @@ from app.modules.treasury.schemas import (
     OrderRead,
     PaymentCreate,
     PaymentRead,
+    PosCheckoutRequest,
+    PosCheckoutResponse,
     ProductCreate,
     ProductRead,
     ProductUpdate,
@@ -179,7 +181,9 @@ def update_fiscal_config(
 def list_warehouses(
     empresa_id: UUID | None = Query(default=None),
     all_companies: bool = Query(default=False),
-    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    current: CurrentUser = Depends(
+        require_any_permission(("pagos", "leer"), ("sucursales", "leer"))
+    ),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     return service.list_warehouses(
@@ -625,3 +629,18 @@ def update_delivery_note(
     db: Session = Depends(get_db),
 ) -> DeliveryNote:
     return service.update_delivery_note(db, current.tenant_id, note_id, payload, current)
+
+
+# --- Punto de Venta (POS / Caja para Sucursales y Tiendas) -------------------
+@router.post(
+    "/pos/checkout", response_model=PosCheckoutResponse, status_code=status.HTTP_201_CREATED
+)
+def pos_checkout(
+    payload: PosCheckoutRequest,
+    empresa_id: UUID | None = Query(default=None),
+    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    return service.create_pos_sale(
+        db, current.tenant_id, payload, current, empresa_id=empresa_id
+    )

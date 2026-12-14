@@ -32,13 +32,27 @@ def test_is_known_matches_catalog() -> None:
 
 def test_catalog_dict_shape() -> None:
     data = catalog_as_dict()
-    assert all(set(entry.keys()) == {"module", "label", "actions"} for entry in data)
+    expected_keys = {"module", "label", "actions", "section", "description"}
+    assert all(set(entry.keys()) == expected_keys for entry in data)
 
 
 def test_password_strength_rules() -> None:
-    assert validate_password_strength("ChangeMe123!") == []
-    weak = validate_password_strength("short1")
-    assert weak, "una password corta y simple debe fallar"
+    assert validate_password_strength("StrongPass!2026") == []
+    assert validate_password_strength("CaracasIKhsjwi2409.") == []
+    assert validate_password_strength("CaracasSolVerde2026!") == []
+
+    weak_short = validate_password_strength("short1")
+    assert weak_short, "una password corta y simple debe fallar"
+
+    for trivial in (
+        "Caracas123!",
+        "Caracas2026.",
+        "Flowly2026!",
+        "ChangeMe123!",
+        "CaracasVenezuela2026!",
+    ):
+        errs = validate_password_strength(trivial)
+        assert "es una contraseña común o fácil de adivinar" in errs, trivial
 
 
 def test_catalog_by_module_index() -> None:

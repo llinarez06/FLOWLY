@@ -149,6 +149,20 @@ def _normalize(value: str) -> str:
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
+def _is_common_or_trivial_variant(norm: str, core: str) -> bool:
+    """Return True if password is a common word or a trivial variant of common words."""
+    if norm in _COMMON_PASSWORDS or core in _COMMON_PASSWORDS:
+        return True
+    matched = [w for w in _COMMON_PASSWORDS if len(w) >= 6 and w in core]
+    if not matched:
+        return False
+    rem = core
+    for w in sorted(matched, key=len, reverse=True):
+        rem = rem.replace(w, "")
+    rem_letters = sum(1 for c in rem if c.isalpha())
+    return len(rem) < 6 or rem_letters < 3 or len(set(rem)) < 4
+
+
 def validate_password_strength(
     password: str,
     *,
@@ -176,11 +190,7 @@ def validate_password_strength(
 
     norm = _normalize(password)
     core = re.sub(r"[^a-z0-9@]", "", norm)
-    if (
-        norm in _COMMON_PASSWORDS
-        or core in _COMMON_PASSWORDS
-        or any(len(w) >= 6 and w in core for w in _COMMON_PASSWORDS)
-    ):
+    if _is_common_or_trivial_variant(norm, core):
         problems.append("es una contraseña común o fácil de adivinar")
     if re.search(r"(.)\1{3,}", norm):
         problems.append("no debe repetir el mismo carácter 4 veces seguidas")

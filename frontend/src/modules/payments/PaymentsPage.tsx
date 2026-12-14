@@ -1462,6 +1462,10 @@ export function PaymentsPage() {
               invoices={invoices}
               products={products}
               cases={cases}
+              banks={banks}
+              accounts={accounts}
+              payments={payments}
+              currency={currency}
               fiscalConfig={fiscalConfig}
               onRefresh={async () => {
                 await loadAll();

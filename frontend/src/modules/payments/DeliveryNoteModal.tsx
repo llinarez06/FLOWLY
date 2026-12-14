@@ -109,8 +109,12 @@ export function DeliveryNoteModal({ note, config, onClose }: Props) {
                 Recibido por: <strong>{note.recibido_por}</strong>
               </span>
             )}
-            {note.afecta_inventario && (
-              <span className="pill ok subtle">Inventario actualizado</span>
+            {note.estado === 'devuelta' ? (
+              <span className="pill reject subtle">Devolución procesada (inventario y dinero)</span>
+            ) : (
+              note.afecta_inventario && (
+                <span className="pill ok subtle">Inventario actualizado al emitir</span>
+              )
             )}
           </div>
         </div>

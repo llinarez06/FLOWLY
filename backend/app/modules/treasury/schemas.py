@@ -621,7 +621,7 @@ class TreasurySummary(BaseModel):
 
 
 # --- Notas de entrega --------------------------------------------------------
-DeliveryNoteStatus = Literal["pendiente", "en_transito", "entregada", "anulada"]
+DeliveryNoteStatus = Literal["pendiente", "en_transito", "entregada", "devuelta", "anulada"]
 
 
 class DeliveryNoteItemInput(BaseModel):
@@ -646,7 +646,7 @@ class DeliveryNoteCreate(BaseModel):
     fecha_emision: date | None = None
     fecha_entrega: date | None = None
     estado: DeliveryNoteStatus = "pendiente"
-    afecta_inventario: bool = False
+    afecta_inventario: bool = True
     items: list[DeliveryNoteItemInput] = Field(min_length=1)
     observaciones: str | None = None
 
@@ -658,6 +658,9 @@ class DeliveryNoteUpdate(BaseModel):
     recibido_por: str | None = Field(default=None, max_length=160)
     fecha_entrega: date | None = None
     observaciones: str | None = None
+    cuenta_banco_id: UUID | None = None
+    monto_devolucion: Decimal | None = Field(default=None, ge=Decimal("0"))
+    motivo_devolucion: str | None = Field(default=None, max_length=500)
 
 
 class DeliveryNoteRead(BaseModel):

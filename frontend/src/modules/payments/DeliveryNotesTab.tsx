@@ -6,11 +6,16 @@ import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case } from '../../core/taxonomy';
 import {
   DELIVERY_STATUS_META,
+  fmtMoney,
   fmtQty,
+  toNum,
+  type Account,
+  type BankAccount,
   type DeliveryNote,
   type DeliveryNoteStatus,
   type FiscalConfig,
   type FiscalInvoice,
+  type PaymentRecord,
   type Product,
   type TreasuryMode,
   type TreasuryOrder,
@@ -27,6 +32,10 @@ type Props = {
   invoices: FiscalInvoice[];
   products: Product[];
   cases: Case[];
+  banks?: BankAccount[];
+  accounts?: Account[];
+  payments?: PaymentRecord[];
+  currency?: string;
   fiscalConfig: FiscalConfig | null;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
@@ -58,14 +67,18 @@ export function DeliveryNotesTab({
   invoices,
   products,
   cases,
+  banks = [],
+  accounts = [],
+  payments = [],
+  currency = 'VES',
   fiscalConfig,
   onRefresh,
   onNotice,
 }: Props) {
   const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
-  const [filter, setFilter] = useState<'todas' | 'venta' | 'compra' | 'pendientes' | 'entregada'>(
-    'todas',
-  );
+  const [filter, setFilter] = useState<
+    'todas' | 'venta' | 'compra' | 'pendientes' | 'entregada' | 'devuelta'
+  >('todas');
   const [viewing, setViewing] = useState<DeliveryNote | null>(null);
 
   // Modal: Nueva nota de entrega
@@ -80,22 +93,40 @@ export function DeliveryNotesTab({
   const [dnReceiver, setDnReceiver] = useState('');
   const [dnDate, setDnDate] = useState(() => isoDayFromToday(0));
   const [dnStatus, setDnStatus] = useState<DeliveryNoteStatus>('pendiente');
-  const [dnAffectStock, setDnAffectStock] = useState(false);
   const [dnNotes, setDnNotes] = useState('');
   const [dnLines, setDnLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Modal: Confirmar entrega / actualizar estado
+  // Modal: Confirmar entrega / Devolución / Actualizar estado
   const [confirming, setConfirming] = useState<DeliveryNote | null>(null);
   const [cfStatus, setCfStatus] = useState<DeliveryNoteStatus>('entregada');
   const [cfReceiver, setCfReceiver] = useState('');
   const [cfCarrier, setCfCarrier] = useState('');
   const [cfDate, setCfDate] = useState(() => isoDayFromToday(0));
   const [cfObs, setCfObs] = useState('');
+  const [cfRefundAmount, setCfRefundAmount] = useState('');
+  const [cfRefundAmountAuto, setCfRefundAmountAuto] = useState('');
+  const [cfBankId, setCfBankId] = useState('');
+  const [cfReturnReason, setCfReturnReason] = useState('');
 
   const activeProducts = useMemo(() => products.filter((p) => p.activo), [products]);
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const bankOptions = useMemo(() => {
+    const activeBanks = banks.filter((b) => b.activa);
+    if (activeBanks.length > 0) {
+      return activeBanks.map((b) => ({
+        id: b.cuenta_contable_id,
+        label: `${b.banco_nombre} (${b.numero_cuenta || b.moneda})`,
+      }));
+    }
+    return accounts
+      .filter((a) => a.activa && (a.codigo.startsWith('1.1.01') || a.codigo.startsWith('1.1.02')))
+      .map((a) => ({
+        id: a.id,
+        label: `${a.codigo} · ${a.nombre}`,
+      }));
+  }, [banks, accounts]);
 
   const shownNotes = useMemo(() => {
     return notes.filter((n) => {
@@ -103,9 +134,40 @@ export function DeliveryNotesTab({
       if (filter === 'compra') return n.modo === 'compra';
       if (filter === 'pendientes') return n.estado === 'pendiente' || n.estado === 'en_transito';
       if (filter === 'entregada') return n.estado === 'entregada';
+      if (filter === 'devuelta') return n.estado === 'devuelta';
       return true;
     });
   }, [notes, filter]);
+
+  const confirmingContext = useMemo(() => {
+    if (!confirming) return null;
+    const inv = confirming.factura_id
+      ? invoices.find((i) => i.id === confirming.factura_id) ?? null
+      : confirming.orden_id
+        ? invoices.find((i) => i.orden_id === confirming.orden_id && i.estado_pago !== 'anulada') ??
+          null
+        : null;
+    const ord = confirming.orden_id
+      ? orders.find((o) => o.id === confirming.orden_id) ?? null
+      : inv?.orden_id
+        ? orders.find((o) => o.id === inv.orden_id) ?? null
+        : null;
+    const linkedPayments = inv ? payments.filter((p) => p.factura_id === inv.id) : [];
+    const paidTotal = linkedPayments.reduce((acc, p) => acc + toNum(p.monto), 0);
+    const estItemsValue = confirming.items.reduce((acc, it) => {
+      const p = it.producto_id ? productById.get(it.producto_id) : undefined;
+      if (!p) return acc;
+      const unit = confirming.modo === 'venta' ? toNum(p.precio_venta) : toNum(p.costo_unitario);
+      return acc + toNum(it.cantidad) * unit;
+    }, 0);
+    return {
+      invoice: inv,
+      order: ord,
+      linkedPayments,
+      paidTotal,
+      estItemsValue,
+    };
+  }, [confirming, invoices, orders, payments, productById]);
 
   function emptyLine(): DraftLine {
     const first = activeProducts[0];
@@ -140,7 +202,6 @@ export function DeliveryNotesTab({
     setDnReceiver('');
     setDnDate(isoDayFromToday(0));
     setDnStatus('pendiente');
-    setDnAffectStock(false);
     setDnNotes('');
     setDnLines([emptyLine()]);
     setFormError(null);
@@ -157,7 +218,6 @@ export function DeliveryNotesTab({
       setDnCasoId(ord.caso_id ?? '');
       setDnParty(ord.contraparte_nombre);
       setDnRif(ord.contraparte_rif);
-      setDnAffectStock(false);
       setDnLines(
         ord.items.map((it) => ({
           producto_id: it.producto_id,
@@ -176,7 +236,6 @@ export function DeliveryNotesTab({
       setDnParty(inv.modo === 'venta' ? inv.receptor_nombre : inv.emisor_nombre);
       setDnRif(inv.modo === 'venta' ? inv.receptor_rif : inv.emisor_rif);
       setDnAddress(inv.modo === 'venta' ? inv.receptor_direccion : inv.emisor_direccion);
-      setDnAffectStock(false);
       if (inv.items.length > 0) {
         setDnLines(
           inv.items.map((it) => ({
@@ -256,14 +315,14 @@ export function DeliveryNotesTab({
         recibido_por: dnReceiver.trim(),
         fecha_emision: dnDate || null,
         estado: dnStatus,
-        afecta_inventario: dnAffectStock,
+        afecta_inventario: true,
         items,
         observaciones: dnNotes.trim() || null,
       });
       setCreateOpen(false);
       await onRefresh();
       onNotice(
-        `Nota de entrega ${created.numero_nota} emitida${created.documento_categoria_nombre ? ` y archivada en «${created.documento_categoria_nombre}»` : ''}.`,
+        `Nota de entrega ${created.numero_nota} emitida e inventario actualizado${created.documento_categoria_nombre ? ` · archivada en «${created.documento_categoria_nombre}»` : ''}.`,
       );
       setViewing(created);
     } catch (e) {
@@ -275,13 +334,42 @@ export function DeliveryNotesTab({
     }
   }
 
-  function openConfirm(n: DeliveryNote) {
+  function openConfirm(n: DeliveryNote, initialStatus?: DeliveryNoteStatus) {
     setConfirming(n);
-    setCfStatus(n.estado === 'pendiente' ? 'entregada' : n.estado);
+    setCfStatus(initialStatus ?? (n.estado === 'pendiente' ? 'entregada' : n.estado));
     setCfReceiver(n.recibido_por);
     setCfCarrier(n.transportista);
     setCfDate(n.fecha_entrega ?? isoDayFromToday(0));
     setCfObs(n.observaciones ?? '');
+    setCfReturnReason('');
+
+    const inv = n.factura_id
+      ? invoices.find((i) => i.id === n.factura_id) ?? null
+      : n.orden_id
+        ? invoices.find((i) => i.orden_id === n.orden_id && i.estado_pago !== 'anulada') ?? null
+        : null;
+    const ord = n.orden_id
+      ? orders.find((o) => o.id === n.orden_id) ?? null
+      : inv?.orden_id
+        ? orders.find((o) => o.id === inv.orden_id) ?? null
+        : null;
+    const linkedPayments = inv ? payments.filter((p) => p.factura_id === inv.id) : [];
+    const paidTotal = linkedPayments.reduce((acc, p) => acc + toNum(p.monto), 0);
+    const estItemsValue = n.items.reduce((acc, it) => {
+      const p = it.producto_id ? productById.get(it.producto_id) : undefined;
+      if (!p) return acc;
+      const unit = n.modo === 'venta' ? toNum(p.precio_venta) : toNum(p.costo_unitario);
+      return acc + toNum(it.cantidad) * unit;
+    }, 0);
+
+    const suggestedAmount =
+      paidTotal > 0 ? paidTotal : ord ? toNum(ord.total) : estItemsValue > 0 ? estItemsValue : 0;
+    const formattedSuggested = suggestedAmount > 0 ? suggestedAmount.toFixed(2) : '';
+    setCfRefundAmount(formattedSuggested);
+    setCfRefundAmountAuto(paidTotal > 0 ? paidTotal.toFixed(2) : '');
+    const defaultBank =
+      linkedPayments[linkedPayments.length - 1]?.cuenta_banco_id ?? bankOptions[0]?.id ?? '';
+    setCfBankId(defaultBank);
     setFormError(null);
   }
 
@@ -290,16 +378,43 @@ export function DeliveryNotesTab({
     setSaving(true);
     setFormError(null);
     try {
-      await apiPatch<DeliveryNote>(`/treasury/delivery-notes/${confirming.id}`, {
+      const payload: Record<string, unknown> = {
         estado: cfStatus,
         recibido_por: cfReceiver.trim(),
         transportista: cfCarrier.trim(),
         fecha_entrega: cfDate || null,
         observaciones: cfObs.trim() || null,
-      });
+      };
+      if (cfStatus === 'devuelta') {
+        const parsedAmt = cfRefundAmount.trim() === '' ? null : Number(cfRefundAmount);
+        if (parsedAmt !== null && (!Number.isFinite(parsedAmt) || parsedAmt < 0)) {
+          setFormError('Indique un monto de devolución válido (mayor o igual a 0).');
+          setSaving(false);
+          return;
+        }
+        const hasAutoMultiPayments =
+          (confirmingContext?.linkedPayments.length ?? 0) > 1 &&
+          cfRefundAmount.trim() === cfRefundAmountAuto;
+        if (!hasAutoMultiPayments && parsedAmt !== null) {
+          payload.monto_devolucion = parsedAmt;
+        }
+        if (cfBankId) {
+          payload.cuenta_banco_id = cfBankId;
+        }
+        if (cfReturnReason.trim()) {
+          payload.motivo_devolucion = cfReturnReason.trim();
+        }
+      }
+      await apiPatch<DeliveryNote>(`/treasury/delivery-notes/${confirming.id}`, payload);
+      const num = confirming.numero_nota;
+      const isReturn = cfStatus === 'devuelta';
       setConfirming(null);
       await onRefresh();
-      onNotice(`Nota de entrega ${confirming.numero_nota} actualizada.`);
+      onNotice(
+        isReturn
+          ? `Devolución registrada en ${num}: producto reintegrado al inventario y reembolso procesado.`
+          : `Nota de entrega ${num} actualizada.`,
+      );
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : 'No se pudo actualizar la nota';
       setFormError(msg);
@@ -329,6 +444,7 @@ export function DeliveryNotesTab({
                   ['compra', 'Recepciones'],
                   ['pendientes', 'Pendientes'],
                   ['entregada', 'Entregadas'],
+                  ['devuelta', 'Devueltas'],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -418,13 +534,24 @@ export function DeliveryNotesTab({
                         <button type="button" className="ghost" onClick={() => setViewing(n)}>
                           <Icon name="eye" size={14} /> Ver
                         </button>
-                        {n.estado !== 'entregada' && n.estado !== 'anulada' && (
+                        {n.estado !== 'entregada' &&
+                          n.estado !== 'devuelta' &&
+                          n.estado !== 'anulada' && (
+                            <button
+                              type="button"
+                              className="primary btn-inline"
+                              onClick={() => openConfirm(n, 'entregada')}
+                            >
+                              <Icon name="check" size={14} /> Confirmar entrega
+                            </button>
+                          )}
+                        {n.estado !== 'devuelta' && n.estado !== 'anulada' && (
                           <button
                             type="button"
-                            className="primary btn-inline"
-                            onClick={() => openConfirm(n)}
+                            className="ghost danger-text btn-inline"
+                            onClick={() => openConfirm(n, 'devuelta')}
                           >
-                            <Icon name="check" size={14} /> Confirmar entrega
+                            <Icon name="rotate-ccw" size={14} /> Devolución
                           </button>
                         )}
                       </div>
@@ -500,7 +627,8 @@ export function DeliveryNotesTab({
                       {invoices.map((i) => (
                         <option key={i.id} value={`inv:${i.id}`}>
                           {i.numero_factura} ·{' '}
-                          {i.modo === 'venta' ? i.receptor_nombre : i.emisor_nombre} ({i.modo})
+                          {i.modo === 'venta' ? i.receptor_nombre : i.emisor_nombre} ({i.modo}) ·{' '}
+                          {formatDate(i.created_at || i.fecha_emision)}
                         </option>
                       ))}
                     </optgroup>
@@ -509,7 +637,8 @@ export function DeliveryNotesTab({
                     <optgroup label="Órdenes de compra / venta">
                       {orders.map((o) => (
                         <option key={o.id} value={`ord:${o.id}`}>
-                          {o.codigo} · {o.contraparte_nombre} ({o.modo})
+                          {o.codigo} · {o.contraparte_nombre} ({o.modo}) ·{' '}
+                          {formatDate(o.created_at || o.fecha_emision)}
                         </option>
                       ))}
                     </optgroup>
@@ -666,16 +795,14 @@ export function DeliveryNotesTab({
               ))}
             </div>
 
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={dnAffectStock}
-                onChange={(e) => setDnAffectStock(e.target.checked)}
-              />{' '}
-              {dnMode === 'venta'
-                ? 'Rebajar inventario al emitir esta nota (desmarcar si ya se facturó)'
-                : 'Ingresar al inventario al emitir esta nota (desmarcar si ya se facturó)'}
-            </label>
+            <div className="fiscal-summary-strip">
+              <span>
+                <Icon name="database" size={14} />{' '}
+                {dnMode === 'venta'
+                  ? 'Al emitir esta nota de entrega se rebajará automáticamente el inventario de los productos entregados. Confirmar la entrega luego no volverá a afectar el inventario.'
+                  : 'Al emitir esta nota de recepción se ingresarán automáticamente los productos al inventario. Confirmar la entrega luego no volverá a afectar el inventario.'}
+              </span>
+            </div>
 
             <div className="field">
               <label htmlFor="dn-obs">Observaciones (opcional)</label>
@@ -692,11 +819,15 @@ export function DeliveryNotesTab({
         </Modal>
       )}
 
-      {/* Modal: Confirmar entrega */}
+      {/* Modal: Confirmar entrega / Devolución */}
       {confirming && (
         <Modal
           kicker={`Nota ${confirming.numero_nota}`}
-          title="Actualizar estado / Confirmar entrega"
+          title={
+            cfStatus === 'devuelta'
+              ? 'Registrar devolución (inventario y dinero)'
+              : 'Actualizar estado / Confirmar entrega'
+          }
           onClose={() => setConfirming(null)}
           footer={
             <>
@@ -705,11 +836,16 @@ export function DeliveryNotesTab({
               </button>
               <button
                 type="button"
-                className="primary btn-inline"
+                className={`primary btn-inline${cfStatus === 'devuelta' ? ' danger-btn' : ''}`}
                 disabled={saving}
                 onClick={() => void saveConfirm()}
               >
-                <Icon name="check" size={15} /> {saving ? 'Guardando…' : 'Guardar actualización'}
+                <Icon name={cfStatus === 'devuelta' ? 'rotate-ccw' : 'check'} size={15} />{' '}
+                {saving
+                  ? 'Guardando…'
+                  : cfStatus === 'devuelta'
+                    ? 'Registrar devolución'
+                    : 'Guardar actualización'}
               </button>
             </>
           }
@@ -726,11 +862,14 @@ export function DeliveryNotesTab({
                   <option value="pendiente">Pendiente</option>
                   <option value="en_transito">En tránsito</option>
                   <option value="entregada">Entregada</option>
+                  <option value="devuelta">Devuelta (Devolución)</option>
                   <option value="anulada">Anulada</option>
                 </select>
               </div>
               <div className="field">
-                <label htmlFor="cf-date">Fecha de entrega</label>
+                <label htmlFor="cf-date">
+                  {cfStatus === 'devuelta' ? 'Fecha de devolución' : 'Fecha de entrega'}
+                </label>
                 <input
                   id="cf-date"
                   type="date"
@@ -739,6 +878,80 @@ export function DeliveryNotesTab({
                 />
               </div>
             </div>
+
+            {cfStatus === 'entregada' && (
+              <div className="fiscal-summary-strip">
+                <span>
+                  Confirmar entrega solo registra la recepción conforme y la fecha; el inventario ya
+                  fue actualizado al emitir la nota y no se volverá a modificar.
+                </span>
+              </div>
+            )}
+
+            {cfStatus === 'devuelta' && (
+              <>
+                <div className="fiscal-summary-strip">
+                  <span>
+                    <strong>Al confirmar la devolución:</strong> se{' '}
+                    {confirming.modo === 'venta'
+                      ? 'reintegrarán al inventario'
+                      : 'devolverán al proveedor (salida de inventario)'}{' '}
+                    los productos de esta nota (
+                    {confirming.items
+                      .map((i) => `${fmtQty(i.cantidad)}× ${i.nombre}`)
+                      .join(', ')}
+                    )
+                    {confirmingContext?.invoice
+                      ? `, se anulará la factura ${confirmingContext.invoice.numero_factura}`
+                      : ''}
+                    {confirmingContext && confirmingContext.paidTotal > 0
+                      ? ` y se devolverá el dinero (${fmtMoney(confirmingContext.paidTotal, currency)}).`
+                      : ' y se registrará la devolución de dinero indicada abajo.'}
+                  </span>
+                </div>
+                <div className="form-row">
+                  <div className="field">
+                    <label htmlFor="cf-refund-amount">
+                      Monto a devolver ({currency})
+                    </label>
+                    <input
+                      id="cf-refund-amount"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      value={cfRefundAmount}
+                      onChange={(e) => setCfRefundAmount(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="cf-bank">Cuenta de banco / caja afectada</label>
+                    <select
+                      id="cf-bank"
+                      value={cfBankId}
+                      onChange={(e) => setCfBankId(e.target.value)}
+                    >
+                      <option value="">— Cuenta predeterminada de la empresa —</option>
+                      {bankOptions.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="field">
+                  <label htmlFor="cf-reason">Motivo de devolución (opcional)</label>
+                  <input
+                    id="cf-reason"
+                    placeholder="Ej. Producto defectuoso, pedido cancelado por cliente…"
+                    value={cfReturnReason}
+                    onChange={(e) => setCfReturnReason(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
             <div className="form-row">
               <div className="field">
                 <label htmlFor="cf-rec">Recibido por (Nombre y C.I.)</label>

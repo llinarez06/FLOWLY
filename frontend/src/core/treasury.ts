@@ -159,7 +159,13 @@ export type InventoryMovement = {
   producto_id: string;
   producto_sku: string;
   producto_nombre: string;
-  tipo: 'entrada_compra' | 'salida_venta' | 'ajuste_entrada' | 'ajuste_salida';
+  tipo:
+    | 'entrada_compra'
+    | 'salida_venta'
+    | 'ajuste_entrada'
+    | 'ajuste_salida'
+    | 'devolucion_entrada'
+    | 'devolucion_salida';
   cantidad: string;
   costo_unitario: string;
   valor_total: string;
@@ -348,7 +354,12 @@ export const BANK_MOVEMENT_LABEL: Record<
   transferencia: { label: 'Transferencia entre bancos', pill: 'progress', sign: '⇄' },
 };
 
-export type DeliveryNoteStatus = 'pendiente' | 'en_transito' | 'entregada' | 'anulada';
+export type DeliveryNoteStatus =
+  | 'pendiente'
+  | 'en_transito'
+  | 'entregada'
+  | 'devuelta'
+  | 'anulada';
 
 export type DeliveryNoteItem = {
   producto_id: string | null;
@@ -387,6 +398,7 @@ export const DELIVERY_STATUS_META: Record<DeliveryNoteStatus, { label: string; p
   pendiente: { label: 'Pendiente', pill: 'alert' },
   en_transito: { label: 'En tránsito', pill: 'progress' },
   entregada: { label: 'Entregada', pill: 'ok' },
+  devuelta: { label: 'Devuelta', pill: 'reject' },
   anulada: { label: 'Anulada', pill: 'reject' },
 };
 
@@ -450,6 +462,8 @@ export const MOVEMENT_LABEL: Record<
   salida_venta: { label: 'Salida por venta', pill: 'progress', sign: '-' },
   ajuste_entrada: { label: 'Ajuste entrada', pill: 'ok', sign: '+' },
   ajuste_salida: { label: 'Ajuste salida', pill: 'alert', sign: '-' },
+  devolucion_entrada: { label: 'Devolución (reingreso)', pill: 'ok', sign: '+' },
+  devolucion_salida: { label: 'Devolución a proveedor', pill: 'alert', sign: '-' },
 };
 
 export function toNum(value: string | number | null | undefined): number {

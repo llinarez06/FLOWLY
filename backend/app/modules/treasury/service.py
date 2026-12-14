@@ -3491,6 +3491,7 @@ def create_delivery_note(
     numero = _next_delivery_note_number(db, tenant_id, emp_id)
     fecha_emision = payload.fecha_emision or date.today()
     items_out: list[dict[str, Any]] = []
+    pending_movements: list[InventoryMovement] = []
     total_stock_val = Decimal("0.00")
 
     for raw in payload.items:
@@ -3539,7 +3540,7 @@ def create_delivery_note(
             else:
                 prod.stock_actual = _q3(prod.stock_actual + qty)
                 mov_tipo = "entrada_compra"
-            db.add(
+            pending_movements.append(
                 InventoryMovement(
                     tenant_id=tenant_id,
                     empresa_id=emp_id,
@@ -3592,6 +3593,10 @@ def create_delivery_note(
     )
     db.add(note)
     db.flush()
+
+    for mov in pending_movements:
+        mov.referencia_id = note.id
+        db.add(mov)
 
     if payload.afecta_inventario and total_stock_val > 0:
         mapping = _get_mapping(db, tenant_id, emp_id, "ajuste_inventario")
@@ -3665,6 +3670,496 @@ def create_delivery_note(
     return note
 
 
+def _resolve_refund_bank(
+    db: Session,
+    tenant_id: UUID,
+    emp_id: UUID,
+    requested_id: UUID | None,
+) -> tuple[UUID, BankAccount | None]:
+    """Resuelve cuenta contable de banco/caja y (si existe) el registro BankAccount."""
+    if requested_id is not None:
+        bank_by_id = db.execute(
+            select(BankAccount).where(
+                BankAccount.tenant_id == tenant_id,
+                BankAccount.empresa_id == emp_id,
+                BankAccount.id == requested_id,
+            )
+        ).scalar_one_or_none()
+        if bank_by_id is not None:
+            return bank_by_id.cuenta_contable_id, bank_by_id
+
+        bank_by_ledger = db.execute(
+            select(BankAccount).where(
+                BankAccount.tenant_id == tenant_id,
+                BankAccount.empresa_id == emp_id,
+                BankAccount.cuenta_contable_id == requested_id,
+            )
+        ).scalar_one_or_none()
+        if bank_by_ledger is not None:
+            return bank_by_ledger.cuenta_contable_id, bank_by_ledger
+
+        acc = _get_account_or_404(db, tenant_id, requested_id, empresa_id=emp_id)
+        return acc.id, None
+
+    first_bank = db.execute(
+        select(BankAccount)
+        .where(
+            BankAccount.tenant_id == tenant_id,
+            BankAccount.empresa_id == emp_id,
+            BankAccount.activa.is_(True),
+        )
+        .order_by(BankAccount.created_at.asc())
+    ).scalars().first()
+    if first_bank is not None:
+        return first_bank.cuenta_contable_id, first_bank
+
+    fallback_acc = db.execute(
+        select(Account)
+        .where(
+            Account.tenant_id == tenant_id,
+            Account.empresa_id == emp_id,
+            Account.codigo.in_(("1.1.02", "1.1.01")),
+        )
+        .order_by(Account.codigo.desc())
+    ).scalars().first()
+    if fallback_acc is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Seleccione una cuenta de banco o caja para registrar la devolución de dinero",
+        )
+    return fallback_acc.id, None
+
+
+def _process_delivery_note_return(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    note: DeliveryNote,
+    payload: DeliveryNoteUpdate,
+    actor: Actor,
+) -> dict[str, Any]:
+    """Ejecuta la devolución: reintegra inventario y devuelve el dinero correspondiente."""
+    emp_id = note.empresa_id
+    ensure_defaults(db, tenant_id, emp_id)
+    fecha_dev = payload.fecha_entrega or date.today()
+    motivo = (payload.motivo_devolucion or "").strip()
+
+    # 1. Devolver productos al inventario (si la nota o su factura afectó stock)
+    returned_qty = Decimal("0.000")
+    returned_stock_val = Decimal("0.00")
+    should_restore_stock = bool(note.afecta_inventario or note.factura_id is not None)
+    if should_restore_stock:
+        for raw_item in note.items or []:
+            prod_id_raw = raw_item.get("producto_id")
+            if not prod_id_raw:
+                continue
+            try:
+                prod_uuid = UUID(str(prod_id_raw))
+            except (ValueError, TypeError):
+                continue
+            prod = db.execute(
+                select(Product).where(
+                    Product.tenant_id == tenant_id,
+                    Product.empresa_id == emp_id,
+                    Product.id == prod_uuid,
+                )
+            ).scalar_one_or_none()
+            if prod is None:
+                continue
+            qty = _q3(Decimal(str(raw_item.get("cantidad", "0"))))
+            if qty <= 0:
+                continue
+            unit_cost = prod.costo_unitario
+            val = _q2(qty * unit_cost)
+            returned_qty = _q3(returned_qty + qty)
+            returned_stock_val = _q2(returned_stock_val + val)
+
+            if note.modo == "venta":
+                prod.stock_actual = _q3(prod.stock_actual + qty)
+                mov_tipo = "devolucion_entrada"
+            else:
+                if prod.stock_actual < qty:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=(
+                            f"Stock insuficiente para devolver {prod.nombre}: "
+                            f"disponible {prod.stock_actual}, a devolver {qty}"
+                        ),
+                    )
+                prod.stock_actual = _q3(prod.stock_actual - qty)
+                mov_tipo = "devolucion_salida"
+
+            db.add(
+                InventoryMovement(
+                    tenant_id=tenant_id,
+                    empresa_id=emp_id,
+                    producto_id=prod.id,
+                    tipo=mov_tipo,
+                    cantidad=qty,
+                    costo_unitario=unit_cost,
+                    valor_total=val,
+                    stock_resultante=prod.stock_actual,
+                    referencia_tipo="nota_entrega",
+                    referencia_id=note.id,
+                    referencia_codigo=note.numero_nota,
+                    notas=(
+                        f"Devolución nota de entrega {note.numero_nota} · "
+                        f"{note.contraparte_nombre}"
+                        + (f" ({motivo})" if motivo else "")
+                    ),
+                    creado_por=actor.id,
+                )
+            )
+
+        if returned_stock_val > 0:
+            mapping_inv = _get_mapping(db, tenant_id, emp_id, "ajuste_inventario")
+            if note.modo == "venta":
+                inv_lines = [
+                    (
+                        mapping_inv.cuenta_debe_id,
+                        f"Reingreso inventario devolución {note.numero_nota}",
+                        returned_stock_val,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_inv.cuenta_haber_id,
+                        f"Reverso despacho devolución {note.numero_nota}",
+                        Decimal("0.00"),
+                        returned_stock_val,
+                    ),
+                ]
+            else:
+                inv_lines = [
+                    (
+                        mapping_inv.cuenta_haber_id,
+                        f"Devolución a proveedor {note.numero_nota}",
+                        returned_stock_val,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_inv.cuenta_debe_id,
+                        f"Salida inventario devolución {note.numero_nota}",
+                        Decimal("0.00"),
+                        returned_stock_val,
+                    ),
+                ]
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                fecha=fecha_dev,
+                proceso="devolucion_inventario",
+                descripcion=f"Reverso de inventario por devolución de nota {note.numero_nota}",
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                lines=inv_lines,
+                actor=actor,
+            )
+
+    # 2. Localizar factura / orden asociada y ejecutar devolución de dinero
+    invoice: FiscalInvoice | None = None
+    if note.factura_id is not None:
+        invoice = db.execute(
+            select(FiscalInvoice).where(
+                FiscalInvoice.tenant_id == tenant_id,
+                FiscalInvoice.id == note.factura_id,
+            )
+        ).scalar_one_or_none()
+    elif note.orden_id is not None:
+        invoice = db.execute(
+            select(FiscalInvoice)
+            .where(
+                FiscalInvoice.tenant_id == tenant_id,
+                FiscalInvoice.orden_id == note.orden_id,
+                FiscalInvoice.estado_pago != "anulada",
+            )
+            .order_by(FiscalInvoice.created_at.desc())
+        ).scalars().first()
+
+    order_id = note.orden_id or (invoice.orden_id if invoice else None)
+    order: TreasuryOrder | None = None
+    if order_id is not None:
+        order = db.execute(
+            select(TreasuryOrder).where(
+                TreasuryOrder.tenant_id == tenant_id,
+                TreasuryOrder.id == order_id,
+            )
+        ).scalar_one_or_none()
+
+    total_refunded = Decimal("0.00")
+
+    def _record_money_refund(
+        ledger_acc_id: UUID,
+        bank_obj: BankAccount | None,
+        contra_acc_id: UUID,
+        amount: Decimal,
+        label: str,
+    ) -> None:
+        nonlocal total_refunded
+        amt = _q2(amount)
+        if amt <= 0:
+            return
+        if note.modo == "venta":
+            # Devolvemos dinero al cliente -> sale de banco/caja
+            j_lines = [
+                (contra_acc_id, label, amt, Decimal("0.00")),
+                (ledger_acc_id, f"Reembolso nota {note.numero_nota}", Decimal("0.00"), amt),
+            ]
+            bm_tipo = "retiro"
+            proc = "devolucion_venta"
+        else:
+            # Proveedor nos devuelve el dinero -> ingresa a banco/caja
+            j_lines = [
+                (ledger_acc_id, f"Reembolso proveedor {note.numero_nota}", amt, Decimal("0.00")),
+                (contra_acc_id, label, Decimal("0.00"), amt),
+            ]
+            bm_tipo = "deposito"
+            proc = "devolucion_compra"
+
+        refund_entry = _post_journal(
+            db,
+            tenant_id=tenant_id,
+            empresa_id=emp_id,
+            fecha=fecha_dev,
+            proceso=proc,
+            descripcion=label,
+            referencia_tipo="nota_entrega",
+            referencia_id=note.id,
+            referencia_codigo=note.numero_nota,
+            lines=j_lines,
+            actor=actor,
+        )
+        if bank_obj is not None:
+            db.add(
+                BankMovement(
+                    tenant_id=tenant_id,
+                    empresa_id=emp_id,
+                    banco_id=bank_obj.id,
+                    tipo=bm_tipo,
+                    fecha=fecha_dev,
+                    monto=amt,
+                    referencia=note.numero_nota,
+                    descripcion=label[:256],
+                    cuenta_contrapartida_id=contra_acc_id,
+                    asiento_id=refund_entry.id,
+                    creado_por=actor.id,
+                )
+            )
+        total_refunded = _q2(total_refunded + amt)
+
+    if invoice is not None and invoice.estado_pago != "anulada":
+        payments = list(
+            db.execute(
+                select(PaymentRecord)
+                .where(
+                    PaymentRecord.tenant_id == tenant_id,
+                    PaymentRecord.factura_id == invoice.id,
+                )
+                .order_by(PaymentRecord.created_at.asc())
+            ).scalars()
+        )
+        base_neta = _q2(invoice.subtotal_gravado + invoice.subtotal_exento)
+        if invoice.modo == "venta":
+            mapping_sale = _get_mapping(db, tenant_id, emp_id, "venta")
+            rev_lines: list[tuple[UUID, str, Decimal, Decimal]] = []
+            if invoice.monto_iva > 0 and mapping_sale.cuenta_impuesto_id:
+                rev_lines.append(
+                    (
+                        mapping_sale.cuenta_haber_id,
+                        f"Devolución venta {invoice.numero_factura}",
+                        base_neta,
+                        Decimal("0.00"),
+                    )
+                )
+                rev_lines.append(
+                    (
+                        mapping_sale.cuenta_impuesto_id,
+                        f"Reverso IVA Débito {invoice.numero_factura}",
+                        invoice.monto_iva,
+                        Decimal("0.00"),
+                    )
+                )
+            else:
+                rev_lines.append(
+                    (
+                        mapping_sale.cuenta_haber_id,
+                        f"Devolución venta {invoice.numero_factura}",
+                        invoice.total,
+                        Decimal("0.00"),
+                    )
+                )
+            rev_lines.append(
+                (
+                    mapping_sale.cuenta_debe_id,
+                    f"Reverso CxC {note.contraparte_nombre} · {invoice.numero_factura}",
+                    Decimal("0.00"),
+                    invoice.total,
+                )
+            )
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                fecha=fecha_dev,
+                proceso="devolucion_venta",
+                descripcion=(
+                    f"Reverso factura {invoice.numero_factura} por devolución {note.numero_nota}"
+                ),
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                lines=rev_lines,
+                actor=actor,
+            )
+        else:
+            mapping_buy = _get_mapping(db, tenant_id, emp_id, "compra")
+            rev_buy_lines: list[tuple[UUID, str, Decimal, Decimal]] = [
+                (
+                    mapping_buy.cuenta_haber_id,
+                    f"Reverso CxP {note.contraparte_nombre} · {invoice.numero_factura}",
+                    invoice.total,
+                    Decimal("0.00"),
+                )
+            ]
+            if invoice.monto_iva > 0 and mapping_buy.cuenta_impuesto_id:
+                rev_buy_lines.append(
+                    (
+                        mapping_buy.cuenta_debe_id,
+                        f"Devolución compra {invoice.numero_factura}",
+                        Decimal("0.00"),
+                        base_neta,
+                    )
+                )
+                rev_buy_lines.append(
+                    (
+                        mapping_buy.cuenta_impuesto_id,
+                        f"Reverso IVA Crédito {invoice.numero_factura}",
+                        Decimal("0.00"),
+                        invoice.monto_iva,
+                    )
+                )
+            else:
+                rev_buy_lines.append(
+                    (
+                        mapping_buy.cuenta_debe_id,
+                        f"Devolución compra {invoice.numero_factura}",
+                        Decimal("0.00"),
+                        invoice.total,
+                    )
+                )
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                fecha=fecha_dev,
+                proceso="devolucion_compra",
+                descripcion=(
+                    f"Reverso factura {invoice.numero_factura} por devolución {note.numero_nota}"
+                ),
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                lines=rev_buy_lines,
+                actor=actor,
+            )
+
+        invoice.saldo_pendiente = Decimal("0.00")
+        invoice.estado_pago = "anulada"
+
+        paid_total = sum((_q2(p.monto) for p in payments), Decimal("0.00"))
+        contra_pay = (
+            _get_mapping(db, tenant_id, emp_id, "cobro_cliente").cuenta_haber_id
+            if invoice.modo == "venta"
+            else _get_mapping(db, tenant_id, emp_id, "pago_proveedor").cuenta_debe_id
+        )
+
+        if payments and paid_total > 0:
+            if payload.monto_devolucion is not None:
+                req_amt = _q2(payload.monto_devolucion)
+                if req_amt > 0:
+                    target_id = payload.cuenta_banco_id or payments[-1].cuenta_banco_id
+                    ledger_id, bank_obj = _resolve_refund_bank(db, tenant_id, emp_id, target_id)
+                    _record_money_refund(
+                        ledger_id,
+                        bank_obj,
+                        contra_pay,
+                        req_amt,
+                        (
+                            f"Devolución de dinero nota {note.numero_nota} "
+                            f"({invoice.numero_factura}) · {note.contraparte_nombre}"
+                        ),
+                    )
+                # Restaurar presupuestos proporcionalmente / en orden
+                rem = req_amt
+                for p in payments:
+                    if rem <= 0:
+                        break
+                    if p.presupuesto_id is not None:
+                        budget = db.get(SupplierBudget, p.presupuesto_id)
+                        if budget is not None:
+                            restore = min(rem, _q2(p.monto))
+                            budget.monto_ejecutado = max(
+                                Decimal("0.00"), _q2(budget.monto_ejecutado - restore)
+                            )
+                            rem = _q2(rem - restore)
+            else:
+                for p in payments:
+                    target_id = payload.cuenta_banco_id or p.cuenta_banco_id
+                    ledger_id, bank_obj = _resolve_refund_bank(db, tenant_id, emp_id, target_id)
+                    _record_money_refund(
+                        ledger_id,
+                        bank_obj,
+                        contra_pay,
+                        _q2(p.monto),
+                        (
+                            f"Devolución de dinero nota {note.numero_nota} "
+                            f"({invoice.numero_factura}) · {note.contraparte_nombre}"
+                        ),
+                    )
+                    if p.presupuesto_id is not None:
+                        budget = db.get(SupplierBudget, p.presupuesto_id)
+                        if budget is not None:
+                            budget.monto_ejecutado = max(
+                                Decimal("0.00"), _q2(budget.monto_ejecutado - _q2(p.monto))
+                            )
+        elif payload.monto_devolucion is not None and _q2(payload.monto_devolucion) > 0:
+            ledger_id, bank_obj = _resolve_refund_bank(
+                db, tenant_id, emp_id, payload.cuenta_banco_id
+            )
+            _record_money_refund(
+                ledger_id,
+                bank_obj,
+                contra_pay,
+                _q2(payload.monto_devolucion),
+                f"Devolución de dinero nota {note.numero_nota} · {note.contraparte_nombre}",
+            )
+    elif payload.monto_devolucion is not None and _q2(payload.monto_devolucion) > 0:
+        ledger_id, bank_obj = _resolve_refund_bank(db, tenant_id, emp_id, payload.cuenta_banco_id)
+        if note.modo == "venta":
+            contra_acc_id = _get_mapping(db, tenant_id, emp_id, "venta").cuenta_haber_id
+        else:
+            contra_acc_id = _get_mapping(db, tenant_id, emp_id, "compra").cuenta_debe_id
+        _record_money_refund(
+            ledger_id,
+            bank_obj,
+            contra_acc_id,
+            _q2(payload.monto_devolucion),
+            f"Devolución de dinero nota {note.numero_nota} · {note.contraparte_nombre}",
+        )
+
+    if order is not None and order.estado != "anulada":
+        order.estado = "anulada"
+
+    return {
+        "unidades_devueltas": str(returned_qty),
+        "valor_inventario_devuelto": str(returned_stock_val),
+        "monto_dinero_devuelto": str(total_refunded),
+        "factura_anulada": invoice.numero_factura if invoice else None,
+        "orden_anulada": order.codigo if order else None,
+    }
+
+
 def update_delivery_note(
     db: Session, tenant_id: UUID, note_id: UUID, payload: DeliveryNoteUpdate, actor: Actor
 ) -> DeliveryNote:
@@ -3675,10 +4170,41 @@ def update_delivery_note(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Nota de entrega no encontrada"
         )
+
+    prev_estado = note.estado
     if payload.estado is not None:
+        if prev_estado == "devuelta" and payload.estado != "devuelta":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Una nota de entrega ya marcada como devuelta no puede cambiar de estado",
+            )
+        if prev_estado == "anulada" and payload.estado == "devuelta":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No se puede registrar una devolución sobre una nota anulada",
+            )
+
+    return_details: dict[str, Any] | None = None
+    if payload.estado == "devuelta" and prev_estado != "devuelta":
+        return_details = _process_delivery_note_return(
+            db, tenant_id=tenant_id, note=note, payload=payload, actor=actor
+        )
+        note.estado = "devuelta"
+        motivo = (payload.motivo_devolucion or "").strip()
+        if motivo:
+            raw_obs = (
+                payload.observaciones if payload.observaciones is not None else note.observaciones
+            )
+            base_obs = (raw_obs or "").strip()
+            note.observaciones = (
+                f"{base_obs} | Devolución: {motivo}" if base_obs else f"Devolución: {motivo}"
+            )
+    elif payload.estado is not None:
+        # Confirmar entrega ("entregada") u otros cambios NO afectan inventario
         note.estado = payload.estado
         if payload.estado == "entregada" and note.fecha_entrega is None:
             note.fecha_entrega = payload.fecha_entrega or date.today()
+
     if payload.direccion_entrega is not None:
         note.direccion_entrega = payload.direccion_entrega.strip()
     if payload.transportista is not None:
@@ -3687,18 +4213,41 @@ def update_delivery_note(
         note.recibido_por = payload.recibido_por.strip()
     if payload.fecha_entrega is not None:
         note.fecha_entrega = payload.fecha_entrega
-    if payload.observaciones is not None:
+    has_return_reason = payload.estado == "devuelta" and bool(
+        (payload.motivo_devolucion or "").strip()
+    )
+    if payload.observaciones is not None and not has_return_reason:
         note.observaciones = payload.observaciones.strip() or None
 
-    audit.record_by(
-        db,
-        actor,
-        "tesoreria.nota_entrega_actualizada",
-        "nota_entrega",
-        entidad_id=note.id,
-        caso_id=note.caso_id,
-        descripcion=f"Actualizó nota de entrega {note.numero_nota} → {note.estado}",
-    )
+    if return_details is not None:
+        audit.record_by(
+            db,
+            actor,
+            "tesoreria.nota_entrega_devuelta",
+            "nota_entrega",
+            entidad_id=note.id,
+            caso_id=note.caso_id,
+            descripcion=(
+                f"Marcó devolución en nota {note.numero_nota} · "
+                f"reintegró {return_details['unidades_devueltas']} ud. al inventario"
+                + (
+                    f" y devolvió {return_details['monto_dinero_devuelto']}"
+                    if Decimal(return_details["monto_dinero_devuelto"]) > 0
+                    else ""
+                )
+            ),
+            detalles=return_details,
+        )
+    else:
+        audit.record_by(
+            db,
+            actor,
+            "tesoreria.nota_entrega_actualizada",
+            "nota_entrega",
+            entidad_id=note.id,
+            caso_id=note.caso_id,
+            descripcion=f"Actualizó nota de entrega {note.numero_nota} → {note.estado}",
+        )
     db.commit()
     db.refresh(note)
     return note

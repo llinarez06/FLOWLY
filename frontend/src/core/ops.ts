@@ -337,6 +337,7 @@ export const ACTION_LABEL: Record<string, string> = {
   'tesoreria.presupuesto_actualizado': 'Presupuesto actualizado',
   'tesoreria.nota_entrega_creada': 'Nota de entrega emitida',
   'tesoreria.nota_entrega_actualizada': 'Nota de entrega actualizada',
+  'tesoreria.nota_entrega_devuelta': 'Devolución de nota de entrega registrada',
   'inventario.producto_creado': 'Producto creado en inventario',
   'inventario.ajuste': 'Ajuste de inventario',
 };

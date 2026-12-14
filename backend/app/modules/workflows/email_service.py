@@ -18,6 +18,7 @@ import html
 import re
 import smtplib
 import threading
+import time
 from collections.abc import Mapping
 from email.message import EmailMessage
 from typing import Any
@@ -351,6 +352,59 @@ def get_smtp_config(db: Session, tenant_id: UUID) -> dict[str, Any]:
     return _serialize_smtp(cfg)
 
 
+_EMAIL_RULE_CACHE_TTL_SECONDS = 30.0
+_email_rule_cache_lock = threading.Lock()
+_email_rule_cache: dict[tuple[UUID, str], tuple[float, bool]] = {}
+
+
+def invalidate_email_rule_cache(tenant_id: UUID | None = None) -> None:
+    """Invalida la caché de reglas/SMTP activas al guardar cambios."""
+    with _email_rule_cache_lock:
+        if tenant_id is None:
+            _email_rule_cache.clear()
+        else:
+            stale = [k for k in _email_rule_cache if k[0] == tenant_id]
+            for k in stale:
+                _email_rule_cache.pop(k, None)
+
+
+def has_active_treasury_email_rule(db: Session, tenant_id: UUID, proceso: str) -> bool:
+    """Indica si el tenant tiene SMTP activo y la regla del proceso habilitada (TTL 30s)."""
+    key = (tenant_id, proceso)
+    now = time.monotonic()
+    with _email_rule_cache_lock:
+        cached = _email_rule_cache.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+    cfg_ok = (
+        db.execute(
+            select(WorkflowSmtpConfig.id).where(
+                WorkflowSmtpConfig.tenant_id == tenant_id,
+                WorkflowSmtpConfig.activo.is_(True),
+                WorkflowSmtpConfig.host != "",
+                WorkflowSmtpConfig.from_email != "",
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
+    active = False
+    if cfg_ok:
+        active = (
+            db.execute(
+                select(WorkflowEmailRule.id).where(
+                    WorkflowEmailRule.tenant_id == tenant_id,
+                    WorkflowEmailRule.proceso == proceso,
+                    WorkflowEmailRule.activo.is_(True),
+                )
+            ).scalar_one_or_none()
+            is not None
+        )
+    with _email_rule_cache_lock:
+        _email_rule_cache[key] = (now + _EMAIL_RULE_CACHE_TTL_SECONDS, active)
+    return active
+
+
 def save_smtp_config(
     db: Session,
     tenant_id: UUID,
@@ -420,6 +474,7 @@ def save_smtp_config(
     )
     db.commit()
     db.refresh(cfg)
+    invalidate_email_rule_cache(tenant_id)
     return _serialize_smtp(cfg)
 
 
@@ -498,6 +553,7 @@ def update_email_rule(
     )
     db.commit()
     db.refresh(rule)
+    invalidate_email_rule_cache(tenant_id)
     return rule
 
 

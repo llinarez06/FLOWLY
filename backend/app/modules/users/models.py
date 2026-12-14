@@ -52,7 +52,7 @@ class User(Base):
     roles = relationship(
         "Role",
         secondary="user_roles",
-        lazy="joined",
+        lazy="selectin",
         viewonly=True,
     )
     sucursal = relationship(

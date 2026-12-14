@@ -15,12 +15,15 @@ from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import Scope
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from app.api.router import api_router
@@ -159,6 +162,7 @@ async def rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONRe
 app.add_middleware(ErrorBoundaryMiddleware)
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -225,10 +229,22 @@ def _resolve_spa_dir() -> Path | None:
     return None
 
 
+class ImmutableStaticFiles(StaticFiles):
+    """Activos con hash de Vite servidos con caché inmutable de 1 año."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        return response
+
+
 def _mount_spa(target_app: FastAPI, spa_dir: Path) -> None:
     assets_dir = spa_dir / "assets"
     if assets_dir.is_dir():
-        target_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa-assets")
+        target_app.mount(
+            "/assets", ImmutableStaticFiles(directory=str(assets_dir)), name="spa-assets"
+        )
 
     @target_app.get("/{full_path:path}", include_in_schema=False)
     def serve_spa(full_path: str) -> FileResponse:
@@ -238,7 +254,7 @@ def _mount_spa(target_app: FastAPI, spa_dir: Path) -> None:
             target = (spa_dir / full_path).resolve()
             if target.is_relative_to(spa_dir) and target.is_file():
                 return FileResponse(target)
-        return FileResponse(spa_dir / "index.html")
+        return FileResponse(spa_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 _SPA_DIR = _resolve_spa_dir()

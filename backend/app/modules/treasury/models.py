@@ -719,7 +719,7 @@ class JournalEntry(Base):
     )
 
     lineas: Mapped[list[JournalLine]] = relationship(
-        back_populates="asiento", cascade="all, delete-orphan", lazy="joined"
+        back_populates="asiento", cascade="all, delete-orphan", lazy="selectin"
     )
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import re
+import threading
 from collections.abc import Iterator, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -12,7 +13,7 @@ from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -179,10 +180,18 @@ def _q3(value: Decimal | int | float) -> Decimal:
     return Decimal(str(value)).quantize(Q3, rounding=ROUND_HALF_UP)
 
 
-def ensure_defaults(
+_bootstrapped_lock = threading.Lock()
+_bootstrapped_companies: set[tuple[UUID, UUID]] = set()
+
+
+def _ensure_defaults_state(
     db: Session, tenant_id: UUID, empresa_id: UUID | None = None
-) -> TreasuryCompany:
-    """Resuelve la empresa activa e inicializa cuentas, mapeos, config fiscal y bancos."""
+) -> tuple[TreasuryCompany, bool]:
+    """Resuelve la empresa activa e inicializa cuentas, mapeos, config fiscal y bancos.
+
+    Retorna ``(company, created_any)`` evitando consultas redundantes cuando la empresa
+    ya fue verificada en este proceso.
+    """
     created_any = False
     if empresa_id is not None:
         company = db.execute(
@@ -223,6 +232,24 @@ def ensure_defaults(
             created_any = True
 
     emp_id = company.id
+    cache_key = (tenant_id, emp_id)
+    if not created_any:
+        with _bootstrapped_lock:
+            is_bootstrapped = cache_key in _bootstrapped_companies
+        if is_bootstrapped:
+            has_cfg = (
+                db.execute(
+                    select(FiscalConfig.id).where(
+                        FiscalConfig.tenant_id == tenant_id, FiscalConfig.empresa_id == emp_id
+                    )
+                ).scalar_one_or_none()
+                is not None
+            )
+            if has_cfg:
+                return company, False
+            with _bootstrapped_lock:
+                _bootstrapped_companies.discard(cache_key)
+
     moneda = company.moneda or "VES"
 
     existing_accounts = {
@@ -352,6 +379,26 @@ def ensure_defaults(
 
     if created_any:
         db.flush()
+    with _bootstrapped_lock:
+        _bootstrapped_companies.add(cache_key)
+    return company, created_any
+
+
+def ensure_defaults(
+    db: Session, tenant_id: UUID, empresa_id: UUID | None = None
+) -> TreasuryCompany:
+    """Resuelve la empresa activa e inicializa sus valores por defecto dentro de la tx."""
+    company, _ = _ensure_defaults_state(db, tenant_id, empresa_id)
+    return company
+
+
+def ensure_defaults_for_read(
+    db: Session, tenant_id: UUID, empresa_id: UUID | None = None
+) -> TreasuryCompany:
+    """Versión para endpoints GET: evita db.commit() cuando no se crearon defaults nuevos."""
+    company, created_any = _ensure_defaults_state(db, tenant_id, empresa_id)
+    if created_any:
+        db.commit()
     return company
 
 
@@ -531,7 +578,16 @@ def seed_demo_treasury(db: Session, tenant_id: UUID) -> None:
 
 
 # --- Helpers contables -------------------------------------------------------
+def _lock_sequence(db: Session, empresa_id: UUID, kind: str) -> None:
+    """Lock transaccional por empresa/correlativo para evitar colisiones concurrentes."""
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"seq:{empresa_id}:{kind}"},
+    )
+
+
 def _next_journal_number(db: Session, tenant_id: UUID, empresa_id: UUID) -> int:
+    _lock_sequence(db, empresa_id, "journal")
     last = db.execute(
         select(func.coalesce(func.max(JournalEntry.numero), 0)).where(
             JournalEntry.tenant_id == tenant_id, JournalEntry.empresa_id == empresa_id
@@ -661,11 +717,13 @@ def _get_product_or_404(
 
 # --- Plan de cuentas ---------------------------------------------------------
 def list_accounts_with_balances(
-    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    _resolved_emp_id: UUID | None = None,
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    emp_id = company.id
-    db.commit()
+    emp_id = _resolved_emp_id or ensure_defaults_for_read(db, tenant_id, empresa_id).id
     accounts = list(
         db.execute(
             select(Account)
@@ -819,9 +877,7 @@ def _serialize_mapping(m: AccountingMapping) -> dict[str, Any]:
 def list_mappings(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    emp_id = company.id
-    db.commit()
+    emp_id = ensure_defaults_for_read(db, tenant_id, empresa_id).id
     rows = db.execute(
         select(AccountingMapping)
         .where(AccountingMapping.tenant_id == tenant_id, AccountingMapping.empresa_id == emp_id)
@@ -888,8 +944,7 @@ def upsert_mapping(
 def get_fiscal_config(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
 ) -> FiscalConfig:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     cfg = db.execute(
         select(FiscalConfig).where(
             FiscalConfig.tenant_id == tenant_id, FiscalConfig.empresa_id == company.id
@@ -976,8 +1031,7 @@ def list_warehouses(
     empresa_id: UUID | None = None,
     all_companies: bool = False,
 ) -> list[dict[str, Any]]:
-    ensure_defaults(db, tenant_id, None if all_companies else empresa_id)
-    db.commit()
+    comp = ensure_defaults_for_read(db, tenant_id, None if all_companies else empresa_id)
     companies = {
         c.id: c.nombre
         for c in db.execute(
@@ -986,7 +1040,6 @@ def list_warehouses(
     }
     stmt = select(Warehouse).where(Warehouse.tenant_id == tenant_id)
     if not all_companies:
-        comp = ensure_defaults(db, tenant_id, empresa_id)
         stmt = stmt.where(Warehouse.empresa_id == comp.id)
     warehouses = db.execute(stmt.order_by(Warehouse.codigo.asc())).scalars().all()
     counts = dict(
@@ -1125,8 +1178,7 @@ def list_branches(
 ) -> list[dict[str, Any]]:
     from app.modules.users.models import User
 
-    ensure_defaults(db, tenant_id, None if all_companies else empresa_id)
-    db.commit()
+    comp = ensure_defaults_for_read(db, tenant_id, None if all_companies else empresa_id)
     companies = {
         c.id: c.nombre
         for c in db.execute(
@@ -1135,7 +1187,6 @@ def list_branches(
     }
     stmt = select(Branch).where(Branch.tenant_id == tenant_id)
     if not all_companies:
-        comp = ensure_defaults(db, tenant_id, empresa_id)
         stmt = stmt.where(Branch.empresa_id == comp.id)
     branches = db.execute(stmt.order_by(Branch.codigo.asc())).unique().scalars().all()
     counts = dict(
@@ -1287,8 +1338,7 @@ def list_products(
     limit: int = 200,
     offset: int = 0,
 ) -> Sequence[Product]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(Product).where(Product.tenant_id == tenant_id, Product.empresa_id == company.id)
     if sin_almacen:
         stmt = stmt.where(Product.almacen_id.is_(None))
@@ -1538,8 +1588,7 @@ def adjust_stock(
 def list_inventory_movements(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     rows = db.execute(
         select(InventoryMovement)
         .where(
@@ -1572,6 +1621,7 @@ def list_inventory_movements(
 # --- Órdenes (Compra / Venta) y Facturación Fiscal ---------------------------
 def _next_order_code(db: Session, tenant_id: UUID, empresa_id: UUID, modo: str) -> str:
     prefix = "OC" if modo == "compra" else "OV"
+    _lock_sequence(db, empresa_id, f"order:{prefix}")
     count = db.execute(
         select(func.count(TreasuryOrder.id)).where(
             TreasuryOrder.tenant_id == tenant_id,
@@ -1603,8 +1653,7 @@ def list_orders(
     limit: int = 200,
     offset: int = 0,
 ) -> Sequence[TreasuryOrder]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(TreasuryOrder).where(
         TreasuryOrder.tenant_id == tenant_id, TreasuryOrder.empresa_id == company.id
     )
@@ -2329,8 +2378,7 @@ def list_invoices(
     limit: int = 200,
     offset: int = 0,
 ) -> Sequence[FiscalInvoice]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(FiscalInvoice).where(
         FiscalInvoice.tenant_id == tenant_id, FiscalInvoice.empresa_id == company.id
     )
@@ -2673,8 +2721,7 @@ def list_payments(
     limit: int = 200,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(PaymentRecord).where(
         PaymentRecord.tenant_id == tenant_id, PaymentRecord.empresa_id == company.id
     )
@@ -2717,8 +2764,7 @@ def _serialize_entry(e: JournalEntry) -> dict[str, Any]:
 def list_journal_entries(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     rows = (
         db.execute(
             select(JournalEntry)
@@ -2783,77 +2829,123 @@ def create_manual_entry(
 
 # --- Resumen KPI -------------------------------------------------------------
 def get_summary(db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None) -> dict[str, Any]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     emp_id = company.id
-    db.commit()
-    cfg = db.execute(
-        select(FiscalConfig).where(
+    moneda_defecto = db.execute(
+        select(FiscalConfig.moneda_defecto).where(
             FiscalConfig.tenant_id == tenant_id, FiscalConfig.empresa_id == emp_id
         )
     ).scalar_one()
 
-    invoices = list(
-        db.execute(
-            select(FiscalInvoice).where(
-                FiscalInvoice.tenant_id == tenant_id,
-                FiscalInvoice.empresa_id == emp_id,
-                FiscalInvoice.estado_pago != "anulada",
+    # 1. CxP / CxC agregadas en SQL (sin hidratar facturas históricas en Python)
+    inv_rows = db.execute(
+        select(
+            FiscalInvoice.modo,
+            func.coalesce(func.sum(FiscalInvoice.saldo_pendiente), Decimal("0.00")),
+            func.count(FiscalInvoice.id),
+        )
+        .where(
+            FiscalInvoice.tenant_id == tenant_id,
+            FiscalInvoice.empresa_id == emp_id,
+            FiscalInvoice.estado_pago != "anulada",
+            FiscalInvoice.saldo_pendiente > Decimal("0.00"),
+        )
+        .group_by(FiscalInvoice.modo)
+    ).all()
+    cxp_pendiente = Decimal("0.00")
+    cxp_open_count = 0
+    cxc_pendiente = Decimal("0.00")
+    cxc_open_count = 0
+    for inv_modo, saldo_sum, cnt in inv_rows:
+        if inv_modo == "compra":
+            cxp_pendiente = _q2(Decimal(saldo_sum))
+            cxp_open_count = int(cnt)
+        elif inv_modo == "venta":
+            cxc_pendiente = _q2(Decimal(saldo_sum))
+            cxc_open_count = int(cnt)
+
+    # 2. Inventario agregado en SQL
+    inv_prod_count, inv_val_raw, low_stock_raw = db.execute(
+        select(
+            func.count(Product.id),
+            func.coalesce(func.sum(Product.stock_actual * Product.costo_unitario), Decimal("0.00")),
+            func.coalesce(
+                func.sum(case((Product.stock_actual <= Product.stock_minimo, 1), else_=0)), 0
+            ),
+        ).where(
+            Product.tenant_id == tenant_id,
+            Product.empresa_id == emp_id,
+            Product.activo.is_(True),
+        )
+    ).one()
+    inv_val = _q2(Decimal(inv_val_raw))
+    low_stock = int(low_stock_raw)
+
+    # 3. Saldo neto de cuentas banco/caja activas en SQL
+    bank_balance_raw = db.execute(
+        select(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Account.naturaleza == "deudora",
+                            JournalLine.debe - JournalLine.haber,
+                        ),
+                        else_=JournalLine.haber - JournalLine.debe,
+                    )
+                ),
+                Decimal("0.00"),
             )
-        ).scalars()
-    )
-    cxp_open = [i for i in invoices if i.modo == "compra" and i.saldo_pendiente > 0]
-    cxc_open = [i for i in invoices if i.modo == "venta" and i.saldo_pendiente > 0]
-
-    products = list(
-        db.execute(
-            select(Product).where(
-                Product.tenant_id == tenant_id,
-                Product.empresa_id == emp_id,
-                Product.activo.is_(True),
-            )
-        ).scalars()
-    )
-    inv_val = _q2(sum((p.stock_actual * p.costo_unitario for p in products), Decimal("0.00")))
-    low_stock = sum(1 for p in products if p.stock_actual <= p.stock_minimo)
-
-    accounts = list_accounts_with_balances(db, tenant_id, empresa_id=emp_id)
-    bank_balance = _q2(
-        sum((a["saldo"] for a in accounts if a["es_banco_caja"] and a["activa"]), Decimal("0.00"))
-    )
-
-    oc_pend = db.execute(
-        select(func.count(TreasuryOrder.id)).where(
-            TreasuryOrder.tenant_id == tenant_id,
-            TreasuryOrder.empresa_id == emp_id,
-            TreasuryOrder.modo == "compra",
-            TreasuryOrder.estado == "pendiente",
+        )
+        .select_from(Account)
+        .join(
+            JournalLine,
+            (JournalLine.cuenta_id == Account.id)
+            & (JournalLine.tenant_id == tenant_id)
+            & (JournalLine.empresa_id == emp_id),
+        )
+        .where(
+            Account.tenant_id == tenant_id,
+            Account.empresa_id == emp_id,
+            Account.es_banco_caja.is_(True),
+            Account.activa.is_(True),
         )
     ).scalar_one()
-    ov_pend = db.execute(
-        select(func.count(TreasuryOrder.id)).where(
+    bank_balance = _q2(Decimal(bank_balance_raw))
+
+    # 4. Órdenes pendientes agrupadas en una sola consulta SQL
+    ord_rows = db.execute(
+        select(TreasuryOrder.modo, func.count(TreasuryOrder.id))
+        .where(
             TreasuryOrder.tenant_id == tenant_id,
             TreasuryOrder.empresa_id == emp_id,
-            TreasuryOrder.modo == "venta",
             TreasuryOrder.estado == "pendiente",
         )
-    ).scalar_one()
+        .group_by(TreasuryOrder.modo)
+    ).all()
+    ord_counts = {m: int(c) for m, c in ord_rows}
+    oc_pend = ord_counts.get("compra", 0)
+    ov_pend = ord_counts.get("venta", 0)
+
     asientos_total = db.execute(
         select(func.count(JournalEntry.id)).where(
             JournalEntry.tenant_id == tenant_id, JournalEntry.empresa_id == emp_id
         )
     ).scalar_one()
 
-    active_budgets = list(
-        db.execute(
-            select(SupplierBudget).where(
-                SupplierBudget.tenant_id == tenant_id,
-                SupplierBudget.empresa_id == emp_id,
-                SupplierBudget.estado == "activo",
-            )
-        ).scalars()
-    )
-    pres_asig = _q2(sum((b.monto_asignado for b in active_budgets), Decimal("0.00")))
-    pres_ejec = _q2(sum((b.monto_ejecutado for b in active_budgets), Decimal("0.00")))
+    # 5. Presupuestos activos agregados en SQL
+    pres_asig_raw, pres_ejec_raw = db.execute(
+        select(
+            func.coalesce(func.sum(SupplierBudget.monto_asignado), Decimal("0.00")),
+            func.coalesce(func.sum(SupplierBudget.monto_ejecutado), Decimal("0.00")),
+        ).where(
+            SupplierBudget.tenant_id == tenant_id,
+            SupplierBudget.empresa_id == emp_id,
+            SupplierBudget.estado == "activo",
+        )
+    ).one()
+    pres_asig = _q2(Decimal(pres_asig_raw))
+    pres_ejec = _q2(Decimal(pres_ejec_raw))
     pres_disp = _q2(max(Decimal("0.00"), pres_asig - pres_ejec))
 
     bancos_activos = db.execute(
@@ -2865,17 +2957,17 @@ def get_summary(db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None)
     ).scalar_one()
 
     return {
-        "moneda": cfg.moneda_defecto,
-        "cxp_pendiente": _q2(sum((i.saldo_pendiente for i in cxp_open), Decimal("0.00"))),
-        "cxp_facturas_abiertas": len(cxp_open),
-        "cxc_pendiente": _q2(sum((i.saldo_pendiente for i in cxc_open), Decimal("0.00"))),
-        "cxc_facturas_abiertas": len(cxc_open),
+        "moneda": moneda_defecto,
+        "cxp_pendiente": cxp_pendiente,
+        "cxp_facturas_abiertas": cxp_open_count,
+        "cxc_pendiente": cxc_pendiente,
+        "cxc_facturas_abiertas": cxc_open_count,
         "inventario_valor": inv_val,
-        "inventario_productos": len(products),
+        "inventario_productos": int(inv_prod_count),
         "inventario_stock_bajo": low_stock,
         "saldo_bancos_caja": bank_balance,
-        "ordenes_compra_pendientes": int(oc_pend),
-        "ordenes_venta_pendientes": int(ov_pend),
+        "ordenes_compra_pendientes": oc_pend,
+        "ordenes_venta_pendientes": ov_pend,
         "asientos_total": int(asientos_total),
         "presupuesto_asignado": pres_asig,
         "presupuesto_ejecutado": pres_ejec,
@@ -2886,8 +2978,7 @@ def get_summary(db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None)
 
 # --- Empresas (multi-empresa) ------------------------------------------------
 def list_companies(db: Session, tenant_id: UUID) -> Sequence[TreasuryCompany]:
-    ensure_defaults(db, tenant_id)
-    db.commit()
+    ensure_defaults_for_read(db, tenant_id)
     return (
         db.execute(
             select(TreasuryCompany)
@@ -2978,11 +3069,17 @@ def update_company(
 
 # --- Manejo de bancos --------------------------------------------------------
 def _account_balances_map(
-    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    _resolved_emp_id: UUID | None = None,
 ) -> dict[UUID, Decimal]:
     return {
         a["id"]: Decimal(a["saldo"])
-        for a in list_accounts_with_balances(db, tenant_id, empresa_id=empresa_id)
+        for a in list_accounts_with_balances(
+            db, tenant_id, empresa_id=empresa_id, _resolved_emp_id=_resolved_emp_id
+        )
     }
 
 
@@ -3009,10 +3106,8 @@ def _serialize_bank(b: BankAccount, balances: dict[UUID, Decimal]) -> dict[str, 
 def list_bank_accounts(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    emp_id = company.id
-    db.commit()
-    balances = _account_balances_map(db, tenant_id, empresa_id=emp_id)
+    emp_id = ensure_defaults_for_read(db, tenant_id, empresa_id).id
+    balances = _account_balances_map(db, tenant_id, _resolved_emp_id=emp_id)
     rows = db.execute(
         select(BankAccount)
         .where(BankAccount.tenant_id == tenant_id, BankAccount.empresa_id == emp_id)
@@ -3190,8 +3285,7 @@ def _serialize_bank_movement(m: BankMovement) -> dict[str, Any]:
 def list_bank_movements(
     db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None, limit: int = 120
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     rows = db.execute(
         select(BankMovement)
         .where(BankMovement.tenant_id == tenant_id, BankMovement.empresa_id == company.id)
@@ -3376,14 +3470,20 @@ def _serialize_budget(b: SupplierBudget) -> dict[str, Any]:
 
 
 def list_budgets(
-    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+    db: Session,
+    tenant_id: UUID,
+    *,
+    empresa_id: UUID | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(SupplierBudget).where(
         SupplierBudget.tenant_id == tenant_id, SupplierBudget.empresa_id == company.id
     )
-    rows = db.execute(stmt.order_by(SupplierBudget.created_at.desc())).scalars()
+    rows = db.execute(
+        stmt.order_by(SupplierBudget.created_at.desc()).offset(offset).limit(limit)
+    ).scalars()
     return [_serialize_budget(b) for b in rows]
 
 
@@ -3483,6 +3583,7 @@ def update_budget(
 
 # --- Notas de entrega --------------------------------------------------------
 def _next_delivery_note_number(db: Session, tenant_id: UUID, empresa_id: UUID) -> str:
+    _lock_sequence(db, empresa_id, "delivery_note")
     count = db.execute(
         select(func.count(DeliveryNote.id)).where(
             DeliveryNote.tenant_id == tenant_id, DeliveryNote.empresa_id == empresa_id
@@ -3601,15 +3702,20 @@ def list_delivery_notes(
     *,
     empresa_id: UUID | None = None,
     modo: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
 ) -> Sequence[DeliveryNote]:
-    company = ensure_defaults(db, tenant_id, empresa_id)
-    db.commit()
+    company = ensure_defaults_for_read(db, tenant_id, empresa_id)
     stmt = select(DeliveryNote).where(
         DeliveryNote.tenant_id == tenant_id, DeliveryNote.empresa_id == company.id
     )
     if modo:
         stmt = stmt.where(DeliveryNote.modo == modo)
-    return db.execute(stmt.order_by(DeliveryNote.created_at.desc())).scalars().all()
+    return (
+        db.execute(stmt.order_by(DeliveryNote.created_at.desc()).offset(offset).limit(limit))
+        .scalars()
+        .all()
+    )
 
 
 def create_delivery_note(
@@ -4665,9 +4771,14 @@ def _format_items_summary(items: list[dict[str, Any]]) -> str:
 def _dispatch_order_email(
     db: Session, tenant_id: UUID, company: TreasuryCompany, order: TreasuryOrder
 ) -> None:
-    from app.modules.workflows.email_service import dispatch_treasury_email
+    from app.modules.workflows.email_service import (
+        dispatch_treasury_email,
+        has_active_treasury_email_rule,
+    )
 
     proceso = "orden_compra" if order.modo == "compra" else "orden_venta"
+    if not has_active_treasury_email_rule(db, tenant_id, proceso):
+        return
     dispatch_treasury_email(
         db,
         tenant_id,
@@ -4695,9 +4806,14 @@ def _dispatch_order_email(
 def _dispatch_invoice_email(
     db: Session, tenant_id: UUID, company: TreasuryCompany, invoice: FiscalInvoice
 ) -> None:
-    from app.modules.workflows.email_service import dispatch_treasury_email
+    from app.modules.workflows.email_service import (
+        dispatch_treasury_email,
+        has_active_treasury_email_rule,
+    )
 
     proceso = "factura_compra" if invoice.modo == "compra" else "factura_venta"
+    if not has_active_treasury_email_rule(db, tenant_id, proceso):
+        return
     contraparte = invoice.emisor_nombre if invoice.modo == "compra" else invoice.receptor_nombre
     contraparte_rif = invoice.emisor_rif if invoice.modo == "compra" else invoice.receptor_rif
     pdf_bytes = render_fiscal_invoice_pdf(invoice)
@@ -4735,8 +4851,13 @@ def _dispatch_delivery_note_email(
     note: DeliveryNote,
     cfg: FiscalConfig,
 ) -> None:
-    from app.modules.workflows.email_service import dispatch_treasury_email
+    from app.modules.workflows.email_service import (
+        dispatch_treasury_email,
+        has_active_treasury_email_rule,
+    )
 
+    if not has_active_treasury_email_rule(db, tenant_id, "nota_entrega"):
+        return
     pdf_bytes = render_delivery_note_pdf(note, cfg)
     safe_num = re.sub(r"[^A-Za-z0-9_-]+", "_", note.numero_nota)
     dispatch_treasury_email(
@@ -4768,8 +4889,14 @@ def _dispatch_payment_email(
     payment: PaymentRecord,
     invoice: FiscalInvoice,
 ) -> None:
-    from app.modules.workflows.email_service import dispatch_treasury_email, parse_email_list
+    from app.modules.workflows.email_service import (
+        dispatch_treasury_email,
+        has_active_treasury_email_rule,
+        parse_email_list,
+    )
 
+    if not has_active_treasury_email_rule(db, tenant_id, "pago_proveedor"):
+        return
     email_to = _case_email(db, tenant_id, invoice.caso_id)
     if not email_to and payment.proveedor_datos:
         found = parse_email_list(payment.proveedor_datos)

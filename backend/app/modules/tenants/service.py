@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -20,6 +22,33 @@ from app.modules.tenants.models import Tenant
 from app.modules.users import repository as users_repo
 from app.modules.users.models import User
 from app.modules.users.service import create_user, get_by_email
+
+_TENANT_ACTIVE_TTL_SECONDS = 20.0
+_tenant_cache_lock = threading.Lock()
+_tenant_active_cache: dict[UUID, tuple[float, bool]] = {}
+
+
+def invalidate_tenant_cache(tenant_id: UUID | None = None) -> None:
+    """Invalida caché de estado activo del tenant (SEC-02 al suspender/reactivar)."""
+    with _tenant_cache_lock:
+        if tenant_id is None:
+            _tenant_active_cache.clear()
+        else:
+            _tenant_active_cache.pop(tenant_id, None)
+
+
+def is_tenant_active(db: Session, tenant_id: UUID) -> bool:
+    """Verifica si el tenant existe y está activo usando caché TTL corto (20s)."""
+    now = time.monotonic()
+    with _tenant_cache_lock:
+        cached = _tenant_active_cache.get(tenant_id)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+    tenant = repo.get_by_id(db, tenant_id)
+    active = tenant is not None and bool(tenant.active)
+    with _tenant_cache_lock:
+        _tenant_active_cache[tenant_id] = (now + _TENANT_ACTIVE_TTL_SECONDS, active)
+    return active
 
 
 def list_tenants(db: Session) -> Sequence[Tenant]:
@@ -82,6 +111,7 @@ def create_tenant(
             )
 
     db.commit()
+    invalidate_tenant_cache(tenant.id)
     return tenant
 
 
@@ -159,7 +189,16 @@ def update_tenant(db: Session, tenant: Tenant, *, name: str | None, active: bool
         )
         log.info("tenant.deactivated_sessions_revoked", tenant_id=str(tenant.id), slug=tenant.slug)
     db.commit()
+    invalidate_tenant_cache(tenant.id)
     return tenant
 
 
-__all__ = ["create_tenant", "get_by_slug", "get_tenant", "list_tenants", "update_tenant"]
+__all__ = [
+    "create_tenant",
+    "get_by_slug",
+    "get_tenant",
+    "invalidate_tenant_cache",
+    "is_tenant_active",
+    "list_tenants",
+    "update_tenant",
+]

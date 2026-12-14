@@ -206,15 +206,17 @@ def upload(
             entidad_id=document.id,
             actor_nombre=actor.full_name,
         )
-        db.flush()
-        if run_ocr:
-            _run_ocr(db, document, actor, apply_expiry=manual is None)
         db.commit()
     except Exception:
         db.rollback()
         with contextlib.suppress(StorageError):
             storage.delete(storage_key)
         raise
+    # Ejecutar OCR fuera de la transacción de auditoría para no retener el lock
+    # global del tenant (pg_advisory_xact_lock) durante segundos de rasterizado/Tesseract.
+    if run_ocr:
+        _run_ocr(db, document, actor, apply_expiry=manual is None)
+        db.commit()
     return repo.get(db, tenant_id, document.id) or document
 
 

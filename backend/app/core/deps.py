@@ -83,11 +83,10 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Token inválido"
         ) from exc
 
-    # SEC-02: verificar que la organización (tenant) siga activa en cada petición.
-    from app.modules.tenants.service import get_tenant
+    # SEC-02: verificar que la organización (tenant) siga activa en cada petición (TTL 20s).
+    from app.modules.tenants.service import is_tenant_active
 
-    tenant = get_tenant(db, tenant_id)
-    if tenant is None or not tenant.active:
+    if not is_tenant_active(db, tenant_id):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organización inactiva",

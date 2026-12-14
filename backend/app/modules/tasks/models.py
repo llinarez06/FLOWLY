@@ -76,14 +76,14 @@ class Task(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
 
-    caso: Mapped[Case | None] = relationship(lazy="joined")
-    documento: Mapped[Document | None] = relationship(lazy="joined")
+    caso: Mapped[Case | None] = relationship(lazy="selectin")
+    documento: Mapped[Document | None] = relationship(lazy="selectin")
     asignado_usuario: Mapped[User | None] = relationship(
-        lazy="joined", foreign_keys=[asignado_usuario_id]
+        lazy="selectin", foreign_keys=[asignado_usuario_id]
     )
-    asignado_rol: Mapped[Role | None] = relationship(lazy="joined")
+    asignado_rol: Mapped[Role | None] = relationship(lazy="selectin")
     completada_por_usuario: Mapped[User | None] = relationship(
-        lazy="joined", foreign_keys=[completada_por]
+        lazy="selectin", foreign_keys=[completada_por]
     )
 
     @property

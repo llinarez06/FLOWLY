@@ -541,10 +541,14 @@ def create_bank_movement(
 @router.get("/budgets", response_model=list[SupplierBudgetRead])
 def list_budgets(
     empresa_id: UUID | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return service.list_budgets(db, current.tenant_id, empresa_id=empresa_id)
+    return service.list_budgets(
+        db, current.tenant_id, empresa_id=empresa_id, limit=limit, offset=offset
+    )
 
 
 @router.post("/budgets", response_model=SupplierBudgetRead, status_code=status.HTTP_201_CREATED)
@@ -571,11 +575,15 @@ def update_budget(
 def list_delivery_notes(
     empresa_id: UUID | None = Query(default=None),
     modo: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     current: CurrentUser = Depends(require_permission("pagos", "leer")),
     db: Session = Depends(get_db),
 ) -> list[DeliveryNote]:
     return list(
-        service.list_delivery_notes(db, current.tenant_id, empresa_id=empresa_id, modo=modo)
+        service.list_delivery_notes(
+            db, current.tenant_id, empresa_id=empresa_id, modo=modo, limit=limit, offset=offset
+        )
     )
 
 

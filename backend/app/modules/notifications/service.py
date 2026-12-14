@@ -6,6 +6,8 @@ permisos RBAC efectivos del usuario autenticado.
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -13,9 +15,10 @@ from uuid import UUID
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser
+from app.modules.cases.models import Case
 from app.modules.documents.models import Document
 from app.modules.notifications.models import Notification, NotificationRead
 from app.modules.rbac.service import effective_permissions
@@ -23,6 +26,20 @@ from app.modules.tasks.models import OPEN_STATES, Task
 from app.modules.treasury.models import DeliveryNote, FiscalInvoice, Product, TreasuryOrder
 
 _SEV_RANK = {"critical": 0, "warning": 1, "info": 2}
+_NOTIF_CACHE_TTL_SECONDS = 10.0
+_notif_cache_lock = threading.Lock()
+_notif_cache: dict[tuple[UUID, UUID], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def invalidate_notifications_cache(tenant_id: UUID | None = None) -> None:
+    """Invalida la caché de notificaciones del tenant tras mutaciones o lecturas."""
+    with _notif_cache_lock:
+        if tenant_id is None:
+            _notif_cache.clear()
+        else:
+            stale = [k for k in _notif_cache if k[0] == tenant_id]
+            for k in stale:
+                _notif_cache.pop(k, None)
 
 
 def emit(
@@ -56,6 +73,7 @@ def emit(
     )
     db.add(notif)
     db.flush()
+    invalidate_notifications_cache(tenant_id)
     return notif
 
 
@@ -64,6 +82,13 @@ def _fmt_money(amount: Decimal, currency: str) -> str:
 
 
 def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
+    cache_key = (current.tenant_id, current.id)
+    now_mono = time.monotonic()
+    with _notif_cache_lock:
+        cached = _notif_cache.get(cache_key)
+        if cached is not None and cached[0] > now_mono:
+            return [dict(item) for item in cached[1]]
+
     perms = effective_permissions(db, current.role_ids, is_super_admin=current.is_super_admin)
 
     def can_read(module: str) -> bool:
@@ -74,7 +99,7 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
     tid = current.tenant_id
     items: list[dict[str, Any]] = []
 
-    # 1. Tareas y bandejas pendientes (asignadas al usuario, a sus roles o sin asignar)
+    # 1. Tareas y bandejas pendientes (consulta escalar sin hidratar relaciones ORM)
     if can_read("tareas"):
         assignee_filters = [
             Task.asignado_usuario_id == current.id,
@@ -88,7 +113,14 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
                 )
             )
         task_stmt = (
-            select(Task)
+            select(
+                Task.id,
+                Task.titulo,
+                Task.prioridad,
+                Task.vence_en,
+                Task.asignado_usuario_id,
+                Task.created_at,
+            )
             .where(
                 Task.tenant_id == tid,
                 Task.estado.in_(OPEN_STATES),
@@ -97,26 +129,26 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
             .order_by(Task.vence_en.asc().nullslast(), Task.created_at.desc())
             .limit(20)
         )
-        for t in db.execute(task_stmt).unique().scalars():
-            overdue = t.vence_en is not None and t.vence_en < now
-            sev = "critical" if overdue or t.prioridad == "urgente" else "warning"
-            if overdue and t.vence_en is not None:
-                msg = f"Tarea vencida ({t.prioridad}) · pendiente en tu bandeja"
-            elif t.asignado_usuario_id is None:
-                msg = f"En cola de bandeja ({t.prioridad}) · lista para tomar"
+        for task_id, titulo, prioridad, vence_en, asignado_uid, created_at in db.execute(task_stmt):
+            overdue = vence_en is not None and vence_en < now
+            sev = "critical" if overdue or prioridad == "urgente" else "warning"
+            if overdue and vence_en is not None:
+                msg = f"Tarea vencida ({prioridad}) · pendiente en tu bandeja"
+            elif asignado_uid is None:
+                msg = f"En cola de bandeja ({prioridad}) · lista para tomar"
             else:
-                msg = f"Asignada a ti ({t.prioridad}) · pendiente de resolución"
+                msg = f"Asignada a ti ({prioridad}) · pendiente de resolución"
             items.append(
                 {
-                    "key": f"task:{t.id}",
+                    "key": f"task:{task_id}",
                     "categoria": "tareas_pendientes",
                     "modulo": "tareas",
                     "severidad": sev,
-                    "titulo": f"Tarea pendiente: {t.titulo}",
+                    "titulo": f"Tarea pendiente: {titulo}",
                     "mensaje": msg,
                     "ruta": "/tasks",
                     "actor_nombre": "",
-                    "created_at": t.vence_en or t.created_at,
+                    "created_at": vence_en or created_at,
                 }
             )
 
@@ -124,53 +156,68 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
     if can_read("alertas") or can_read("documentos"):
         horizon = today + timedelta(days=15)
         doc_stmt = (
-            select(Document)
+            select(
+                Document.id,
+                Document.nombre,
+                Document.caso_id,
+                Document.fecha_vencimiento,
+                Document.updated_at,
+                Document.created_at,
+                Case.codigo,
+            )
+            .outerjoin(Case, Case.id == Document.caso_id)
             .where(
                 Document.tenant_id == tid,
                 Document.fecha_vencimiento.is_not(None),
                 Document.fecha_vencimiento <= horizon,
             )
-            .options(joinedload(Document.caso), joinedload(Document.categoria))
             .order_by(Document.fecha_vencimiento.asc())
             .limit(20)
         )
-        for doc in db.execute(doc_stmt).unique().scalars():
-            assert doc.fecha_vencimiento is not None
-            days_left = (doc.fecha_vencimiento - today).days
-            caso_lbl = doc.caso.codigo if doc.caso else "Expediente"
+        for doc_id, doc_nombre, caso_id, vence, updated_at, created_at, caso_cod in db.execute(
+            doc_stmt
+        ):
+            assert vence is not None
+            days_left = (vence - today).days
+            caso_lbl = caso_cod or "Expediente"
             if days_left < 0:
                 sev = "critical"
-                titulo = f"Documento vencido: {doc.nombre}"
+                titulo = f"Documento vencido: {doc_nombre}"
                 msg = (
                     f"{caso_lbl} · venció hace {abs(days_left)} día(s) "
-                    f"({doc.fecha_vencimiento.isoformat()})"
+                    f"({vence.isoformat()})"
                 )
             else:
                 sev = "warning"
-                titulo = f"Documento por vencer: {doc.nombre}"
-                msg = (
-                    f"{caso_lbl} · vence en {days_left} día(s) "
-                    f"({doc.fecha_vencimiento.isoformat()})"
-                )
+                titulo = f"Documento por vencer: {doc_nombre}"
+                msg = f"{caso_lbl} · vence en {days_left} día(s) ({vence.isoformat()})"
             items.append(
                 {
-                    "key": f"doc_exp:{doc.id}:{doc.fecha_vencimiento.isoformat()}",
+                    "key": f"doc_exp:{doc_id}:{vence.isoformat()}",
                     "categoria": "documentos_vencidos",
                     "modulo": "alertas",
                     "severidad": sev,
                     "titulo": titulo,
                     "mensaje": msg,
-                    "ruta": f"/cases/{doc.caso_id}",
+                    "ruta": f"/cases/{caso_id}",
                     "actor_nombre": "",
-                    "created_at": doc.updated_at or doc.created_at,
+                    "created_at": updated_at or created_at,
                 }
             )
 
-    # 3-6. Tesorería: Órdenes de compra, CxP/Pagos, Inventario bajo stock, Notas de entrega
+    # 3-6. Tesorería: consultas escalares sin cargar relaciones ni selectin
     if can_read("pagos"):
         # 3. Órdenes de compra por pagar / facturar
         po_stmt = (
-            select(TreasuryOrder)
+            select(
+                TreasuryOrder.id,
+                TreasuryOrder.codigo,
+                TreasuryOrder.contraparte_nombre,
+                TreasuryOrder.total,
+                TreasuryOrder.moneda,
+                TreasuryOrder.fecha_vencimiento,
+                TreasuryOrder.created_at,
+            )
             .where(
                 TreasuryOrder.tenant_id == tid,
                 TreasuryOrder.modo == "compra",
@@ -182,33 +229,44 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
             )
             .limit(15)
         )
-        for order in db.execute(po_stmt).scalars():
-            overdue = order.fecha_vencimiento is not None and order.fecha_vencimiento < today
+        for ord_id, codigo, contraparte, total, moneda, vence_ord, created_at in db.execute(
+            po_stmt
+        ):
+            overdue = vence_ord is not None and vence_ord < today
             items.append(
                 {
-                    "key": f"po:{order.id}",
+                    "key": f"po:{ord_id}",
                     "categoria": "ordenes_compra",
                     "modulo": "pagos",
                     "severidad": "critical" if overdue else "warning",
-                    "titulo": f"Orden de compra por pagar: {order.codigo}",
+                    "titulo": f"Orden de compra por pagar: {codigo}",
                     "mensaje": (
-                        f"Proveedor {order.contraparte_nombre} · "
-                        f"{_fmt_money(order.total, order.moneda)}"
+                        f"Proveedor {contraparte} · {_fmt_money(total, moneda)}"
                         + (
-                            f" · vencida ({order.fecha_vencimiento.isoformat()})"
-                            if overdue and order.fecha_vencimiento
+                            f" · vencida ({vence_ord.isoformat()})"
+                            if overdue and vence_ord
                             else ""
                         )
                     ),
                     "ruta": "/payments",
                     "actor_nombre": "",
-                    "created_at": order.created_at,
+                    "created_at": created_at,
                 }
             )
 
         # 4. CxP y pagos pendientes (facturas con saldo pendiente > 0)
         inv_stmt = (
-            select(FiscalInvoice)
+            select(
+                FiscalInvoice.id,
+                FiscalInvoice.modo,
+                FiscalInvoice.numero_factura,
+                FiscalInvoice.emisor_nombre,
+                FiscalInvoice.receptor_nombre,
+                FiscalInvoice.saldo_pendiente,
+                FiscalInvoice.moneda,
+                FiscalInvoice.fecha_vencimiento,
+                FiscalInvoice.created_at,
+            )
             .where(
                 FiscalInvoice.tenant_id == tid,
                 FiscalInvoice.saldo_pendiente > Decimal("0"),
@@ -220,10 +278,20 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
             )
             .limit(20)
         )
-        for inv in db.execute(inv_stmt).scalars():
-            is_cxp = inv.modo == "compra"
-            overdue = inv.fecha_vencimiento is not None and inv.fecha_vencimiento < today
-            counterparty = inv.emisor_nombre if is_cxp else inv.receptor_nombre
+        for (
+            inv_id,
+            modo,
+            num_fac,
+            emisor,
+            receptor,
+            saldo,
+            moneda,
+            vence_inv,
+            created_at,
+        ) in db.execute(inv_stmt):
+            is_cxp = modo == "compra"
+            overdue = vence_inv is not None and vence_inv < today
+            counterparty = emisor if is_cxp else receptor
             label = "CxP por pagar" if is_cxp else "Cobro pendiente (CxC)"
             if is_cxp and overdue:
                 sev = "critical"
@@ -233,28 +301,32 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
                 sev = "info"
             items.append(
                 {
-                    "key": f"ap:{inv.id}:{inv.saldo_pendiente}",
+                    "key": f"ap:{inv_id}:{saldo}",
                     "categoria": "cxp_pagos",
                     "modulo": "pagos",
                     "severidad": sev,
-                    "titulo": f"{label}: {inv.numero_factura}",
+                    "titulo": f"{label}: {num_fac}",
                     "mensaje": (
-                        f"{counterparty} · saldo {_fmt_money(inv.saldo_pendiente, inv.moneda)}"
-                        + (
-                            f" · vence {inv.fecha_vencimiento.isoformat()}"
-                            if inv.fecha_vencimiento
-                            else ""
-                        )
+                        f"{counterparty} · saldo {_fmt_money(saldo, moneda)}"
+                        + (f" · vence {vence_inv.isoformat()}" if vence_inv else "")
                     ),
                     "ruta": "/payments",
                     "actor_nombre": "",
-                    "created_at": inv.created_at,
+                    "created_at": created_at,
                 }
             )
 
         # 5. Inventario con bajo stock (stock_actual <= stock_minimo)
         prod_stmt = (
-            select(Product)
+            select(
+                Product.id,
+                Product.sku,
+                Product.nombre,
+                Product.unidad,
+                Product.stock_actual,
+                Product.stock_minimo,
+                Product.created_at,
+            )
             .where(
                 Product.tenant_id == tid,
                 Product.activo.is_(True),
@@ -263,50 +335,53 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
             .order_by(Product.stock_actual.asc(), Product.nombre.asc())
             .limit(20)
         )
-        for prod in db.execute(prod_stmt).scalars():
-            agotado = prod.stock_actual <= Decimal("0")
+        for prod_id, sku, nombre, unidad, stock_act, stock_min, created_at in db.execute(prod_stmt):
+            agotado = stock_act <= Decimal("0")
             items.append(
                 {
-                    "key": f"stock:{prod.id}:{prod.stock_actual}",
+                    "key": f"stock:{prod_id}:{stock_act}",
                     "categoria": "inventario_bajo",
                     "modulo": "pagos",
                     "severidad": "critical" if agotado else "warning",
-                    "titulo": (
-                        f"Sin stock: {prod.nombre}" if agotado else f"Bajo stock: {prod.nombre}"
-                    ),
+                    "titulo": f"Sin stock: {nombre}" if agotado else f"Bajo stock: {nombre}",
                     "mensaje": (
-                        f"SKU {prod.sku} · actual {prod.stock_actual:g} {prod.unidad} "
-                        f"(mínimo {prod.stock_minimo:g})"
+                        f"SKU {sku} · actual {stock_act:g} {unidad} (mínimo {stock_min:g})"
                     ),
                     "ruta": "/payments",
                     "actor_nombre": "",
-                    "created_at": prod.created_at,
+                    "created_at": created_at,
                 }
             )
 
         # 6. Notas de entrega pendientes
         dn_stmt = (
-            select(DeliveryNote)
+            select(
+                DeliveryNote.id,
+                DeliveryNote.modo,
+                DeliveryNote.numero_nota,
+                DeliveryNote.contraparte_nombre,
+                DeliveryNote.fecha_emision,
+                DeliveryNote.created_at,
+            )
             .where(DeliveryNote.tenant_id == tid, DeliveryNote.estado == "pendiente")
             .order_by(DeliveryNote.fecha_emision.asc(), DeliveryNote.created_at.desc())
             .limit(15)
         )
-        for dn in db.execute(dn_stmt).unique().scalars():
-            tipo_lbl = "recepción" if dn.modo == "compra" else "despacho"
+        for dn_id, dn_modo, num_nota, contraparte, fecha_em, created_at in db.execute(dn_stmt):
+            tipo_lbl = "recepción" if dn_modo == "compra" else "despacho"
             items.append(
                 {
-                    "key": f"dn:{dn.id}",
+                    "key": f"dn:{dn_id}",
                     "categoria": "notas_entrega",
                     "modulo": "pagos",
                     "severidad": "warning",
-                    "titulo": f"Nota de entrega pendiente: {dn.numero_nota}",
+                    "titulo": f"Nota de entrega pendiente: {num_nota}",
                     "mensaje": (
-                        f"Pendiente de {tipo_lbl} · {dn.contraparte_nombre} "
-                        f"({dn.fecha_emision.isoformat()})"
+                        f"Pendiente de {tipo_lbl} · {contraparte} ({fecha_em.isoformat()})"
                     ),
                     "ruta": "/payments",
                     "actor_nombre": "",
-                    "created_at": dn.created_at,
+                    "created_at": created_at,
                 }
             )
 
@@ -339,6 +414,8 @@ def _build_items(db: Session, current: CurrentUser) -> list[dict[str, Any]]:
             }
         )
 
+    with _notif_cache_lock:
+        _notif_cache[cache_key] = (now_mono + _NOTIF_CACHE_TTL_SECONDS, [dict(i) for i in items])
     return items
 
 
@@ -421,6 +498,7 @@ def mark_read(
         )
         db.execute(stmt)
         db.commit()
+        invalidate_notifications_cache(current.tenant_id)
 
     refreshed = list_for_user(db, current, limit=1)
     return {"unread_total": int(refreshed["unread_total"]), "marked": len(unique_keys)}

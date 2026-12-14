@@ -818,6 +818,49 @@ const GUIDES: Record<string, ModuleGuideEntry> = {
     tip: 'Desactivar un valor del diccionario evita que se elija en nuevos expedientes sin borrar el dato en los registros históricos que ya lo usaban.',
     related: [{ to: '/taxonomy', label: 'Definiciones de caso' }],
   },
+
+  pos: {
+    id: 'pos',
+    title: 'POS / Caja',
+    icon: 'shopping-cart',
+    summary:
+      'Punto de venta de sucursal o tienda: arma el carrito con stock del almacén asignado, cobra al contado, por Cashea o a crédito y rebaja inventario al instante.',
+    purpose:
+      'Permite al personal de caja de cada sucursal o tienda vender productos del inventario de su almacén, emitir factura fiscal y enviar saldos financiados a CxC y Cobros.',
+    steps: [
+      {
+        icon: 'building-2',
+        title: '1. Verifica tu sucursal y almacén',
+        body: 'Si tu usuario tiene una sucursal/tienda asignada, el catálogo muestra automáticamente los productos disponibles en su almacén.',
+      },
+      {
+        icon: 'shopping-cart',
+        title: '2. Arma el carrito y asocia el cliente',
+        body: 'Agrega productos con stock disponible y selecciona al cliente registrado en el sistema para vincular y archivar la factura.',
+      },
+      {
+        icon: 'banknote',
+        title: '3. Elige Contado, Cashea o Crédito',
+        body: 'En Contado se cobra el total en caja. En Cashea o Crédito defines el porcentaje de inicial y las cuotas; el saldo pendiente entra directo a CxC y Cobros.',
+      },
+      {
+        icon: 'file-text',
+        title: '4. Emite y entrega el comprobante',
+        body: 'Al confirmar se rebaja el inventario automáticamente, se genera la factura fiscal imprimible y queda trazado en tesorería.',
+      },
+    ],
+    actions: [
+      'Vender productos filtrados por sucursal y almacén',
+      'Gestionar carrito con control de stock en tiempo real',
+      'Cobrar al contado, con Cashea o a crédito (inicial + cuotas)',
+      'Enviar saldo financiado automáticamente a CxC y Cobros',
+    ],
+    tip: 'Asigna el almacén de cada tienda en Configuración → Sucursales / Tiendas y otorga el permiso POS / Caja en Roles y permisos.',
+    related: [
+      { to: '/payments?tab=cuentas', label: 'CxC y Cobros' },
+      { to: '/branches', label: 'Sucursales / Tiendas' },
+    ],
+  },
 };
 
 export function getModuleGuide(pathname: string): ModuleGuideEntry {
@@ -830,6 +873,7 @@ export function getModuleGuide(pathname: string): ModuleGuideEntry {
   if (pathname.startsWith('/alerts')) return GUIDES.alerts;
   if (pathname.startsWith('/reports')) return GUIDES.reports;
   if (pathname.startsWith('/audit')) return GUIDES.audit;
+  if (pathname.startsWith('/pos')) return GUIDES.pos;
   if (pathname.startsWith('/payments')) return GUIDES.payments;
   if (pathname.startsWith('/companies')) return GUIDES.companies;
   if (pathname.startsWith('/branches')) return GUIDES.branches;

@@ -35,6 +35,7 @@ type Props = {
   banks: BankAccount[];
   accounts: Account[];
   fiscalConfig: FiscalConfig | null;
+  canSell?: boolean;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
   onOpenInvoice: (inv: FiscalInvoice) => void;
@@ -79,6 +80,7 @@ export function PosTab({
   banks,
   accounts,
   fiscalConfig,
+  canSell = true,
   onRefresh,
   onNotice,
   onOpenInvoice,
@@ -992,7 +994,7 @@ export function PosTab({
           <button
             type="button"
             className="primary pos-checkout-btn"
-            disabled={submitting || cart.length === 0}
+            disabled={!canSell || submitting || cart.length === 0}
             onClick={() => void handleCheckout()}
           >
             <Icon name="check" size={16} />

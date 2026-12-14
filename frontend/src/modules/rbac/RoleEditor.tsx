@@ -59,6 +59,7 @@ const ACTION_LABELS: Record<string, string> = {
   crear_definicion: 'Crear definición',
   iniciar: 'Iniciar',
   cancelar: 'Cancelar',
+  vender: 'Vender / Cobrar en caja',
 };
 
 const actionLabel = (a: string) => ACTION_LABELS[a] ?? a;
@@ -165,34 +166,67 @@ export function RoleEditor() {
   async function createBranchProfileTemplate() {
     if (!canCreate) return;
     setError(null);
-    const existing = roles.find((r) => r.name.toLowerCase() === 'perfil sucursal / tienda');
-    if (existing) {
-      setSelected(existing);
-      toast.success('El rol «Perfil Sucursal / Tienda» ya existe y fue seleccionado para editar.');
-      return;
+    const defaultModulos: Record<string, Record<string, boolean>> = {
+      entidades: { leer: true, crear: true },
+      documentos: { leer: true, crear: true, descargar: true },
+      tareas: { leer: true, editar: true },
+      pos: { leer: true, vender: true },
+      pagos: { leer: true, crear: true },
+      sucursales: { leer: true },
+    };
+    // Respeta la regla anti-escalada filtrando solo los permisos que posee el actor actual.
+    const filteredModulos: Record<string, Record<string, boolean>> = {};
+    for (const [mod, acts] of Object.entries(defaultModulos)) {
+      const allowed: Record<string, boolean> = {};
+      for (const [act, enabled] of Object.entries(acts)) {
+        if (enabled && can(me, mod, act)) allowed[act] = true;
+      }
+      if (Object.keys(allowed).length > 0) filteredModulos[mod] = allowed;
     }
+    const existing = roles.find((r) => r.name.toLowerCase() === 'perfil sucursal / tienda');
     try {
+      if (existing) {
+        // Completa el rol existente con los permisos base que le falten (p. ej. POS / Caja).
+        const current = existing.permissions ?? emptyPerms();
+        const mergedModulos: Record<string, Record<string, boolean>> = {
+          ...(current.modulos ?? {}),
+        };
+        let added = 0;
+        for (const [mod, acts] of Object.entries(filteredModulos)) {
+          const prev = { ...(mergedModulos[mod] ?? {}) };
+          for (const act of Object.keys(acts)) {
+            if (!prev[act]) {
+              prev[act] = true;
+              added += 1;
+            }
+          }
+          mergedModulos[mod] = prev;
+        }
+        if (added > 0 && canEdit) {
+          const updated = await apiPut<Role>(`/rbac/roles/${existing.id}/permissions`, {
+            ...emptyPerms(),
+            ...current,
+            modulos: mergedModulos,
+          });
+          await reload();
+          setSelected(updated);
+          toast.success(
+            `Rol «Perfil Sucursal / Tienda» actualizado: se agregaron ${added} permiso(s) base, incluido POS / Caja.`,
+          );
+        } else if (added > 0) {
+          setSelected(existing);
+          toast.error('No tienes permiso para editar roles y agregar los permisos de POS / Caja.');
+        } else {
+          setSelected(existing);
+          toast.success('El rol «Perfil Sucursal / Tienda» ya tiene los permisos base.');
+        }
+        return;
+      }
       const created = await apiPost<Role>('/rbac/roles', {
         name: 'Perfil Sucursal / Tienda',
         description:
-          'Perfil operativo para personal asignado a una sucursal o tienda. Ajusta los permisos según cada sede.',
+          'Perfil operativo para personal asignado a una sucursal o tienda (incluye POS / Caja). Ajusta los permisos según cada sede.',
       });
-      const defaultModulos: Record<string, Record<string, boolean>> = {
-        entidades: { leer: true, crear: true },
-        documentos: { leer: true, crear: true, descargar: true },
-        tareas: { leer: true, editar: true },
-        pagos: { leer: true, crear: true },
-        sucursales: { leer: true },
-      };
-      // Respeta la regla anti-escalada filtrando solo los permisos que posee el actor actual.
-      const filteredModulos: Record<string, Record<string, boolean>> = {};
-      for (const [mod, acts] of Object.entries(defaultModulos)) {
-        const allowed: Record<string, boolean> = {};
-        for (const [act, enabled] of Object.entries(acts)) {
-          if (enabled && can(me, mod, act)) allowed[act] = true;
-        }
-        if (Object.keys(allowed).length > 0) filteredModulos[mod] = allowed;
-      }
       const updated = await apiPut<Role>(`/rbac/roles/${created.id}/permissions`, {
         ...emptyPerms(),
         modulos: filteredModulos,
@@ -200,7 +234,7 @@ export function RoleEditor() {
       await reload();
       setSelected(updated);
       toast.success(
-        'Rol «Perfil Sucursal / Tienda» creado con permisos base. Ajusta las casillas a tu medida.',
+        'Rol «Perfil Sucursal / Tienda» creado con permisos base (incluye POS / Caja). Ajusta las casillas a tu medida.',
       );
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : String(err);

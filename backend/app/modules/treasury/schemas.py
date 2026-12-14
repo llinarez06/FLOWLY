@@ -783,6 +783,37 @@ class PosCheckoutRequest(BaseModel):
     notas: str | None = Field(default=None, max_length=1000)
 
 
+class PosCustomerRead(BaseModel):
+    id: UUID
+    codigo: str
+    nombre: str
+    rif: str = ""
+    direccion: str = ""
+    definicion_nombre: str = ""
+
+
+class PosPaymentBankOption(BaseModel):
+    id: UUID
+    cuenta_contable_id: UUID
+    banco_nombre: str
+    numero_cuenta: str = ""
+    moneda: str = "VES"
+    activa: bool = True
+
+
+class PosPaymentCashOption(BaseModel):
+    id: UUID
+    codigo: str
+    nombre: str
+    es_banco_caja: bool = True
+    activa: bool = True
+
+
+class PosPaymentAccountsRead(BaseModel):
+    banks: list[PosPaymentBankOption] = Field(default_factory=list)
+    cash_accounts: list[PosPaymentCashOption] = Field(default_factory=list)
+
+
 class PosCheckoutResponse(BaseModel):
     order: OrderRead
     invoice: InvoiceRead

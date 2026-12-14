@@ -47,6 +47,9 @@ const AuditPage = lazy(() =>
 const PaymentsPage = lazy(() =>
   import('./modules/payments/PaymentsPage').then((m) => ({ default: m.PaymentsPage })),
 );
+const PosPage = lazy(() =>
+  import('./modules/payments/PosPage').then((m) => ({ default: m.PosPage })),
+);
 const CompaniesPage = lazy(() =>
   import('./modules/companies/CompaniesPage').then((m) => ({ default: m.CompaniesPage })),
 );
@@ -261,6 +264,14 @@ export default function App() {
             element={
               <LazyRoute>
                 <PaymentsPage />
+              </LazyRoute>
+            }
+          />
+          <Route
+            path="pos"
+            element={
+              <LazyRoute>
+                <PosPage />
               </LazyRoute>
             }
           />

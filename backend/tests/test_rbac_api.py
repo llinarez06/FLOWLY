@@ -17,7 +17,7 @@ def test_get_catalog_lists_all_modules(client: TestClient, auth_headers: dict) -
     assert r.status_code == 200
     body = r.json()
     modules = {m["module"] for m in body}
-    for expected in ("documentos", "productos", "rrhh", "pagos"):
+    for expected in ("documentos", "pos", "rrhh", "pagos", "sucursales"):
         assert expected in modules
 
 

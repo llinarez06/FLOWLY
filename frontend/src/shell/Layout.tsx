@@ -31,6 +31,7 @@ const NAV_SECTIONS: NavSection[] = [
       { to: '/documents', icon: 'file-text', label: 'Documentos', ready: true, module: 'documentos' },
       { to: '/alerts', icon: 'bell', label: 'Alertas', ready: true, module: 'alertas' },
       { to: '/hr', icon: 'user', label: 'Recursos humanos', ready: true, module: 'entidades' },
+      { to: '/pos', icon: 'shopping-cart', label: 'POS / Caja', ready: true, module: 'pos' },
     ],
   },
   {

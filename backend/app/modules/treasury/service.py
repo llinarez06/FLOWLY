@@ -5356,3 +5356,89 @@ def create_pos_sale(
         "almacen_nombre": warehouse.nombre if warehouse else None,
         "stock_rebajado": True,
     }
+
+
+def list_pos_customers(
+    db: Session, tenant_id: UUID, *, q: str | None = None, limit: int = 300
+) -> list[dict[str, Any]]:
+    """Clientes registrados (Casos y expedientes) disponibles para vender desde POS / Caja."""
+    stmt = select(Case).where(Case.tenant_id == tenant_id, Case.activa.is_(True))
+    term = (q or "").strip()
+    if term:
+        like = f"%{term}%"
+        stmt = stmt.where(or_(Case.nombre.ilike(like), Case.codigo.ilike(like)))
+    rows = db.execute(stmt.order_by(Case.nombre.asc()).limit(limit)).unique().scalars().all()
+    rif_keys = ("rif", "RIF", "cedula", "identificacion", "documento")
+    dir_keys = ("direccion", "direccion_fiscal", "domicilio")
+    return [
+        {
+            "id": c.id,
+            "codigo": c.codigo,
+            "nombre": c.nombre,
+            "rif": _extract_case_str(c.datos, rif_keys),
+            "direccion": _extract_case_str(c.datos, dir_keys),
+            "definicion_nombre": c.definicion_nombre,
+        }
+        for c in rows
+    ]
+
+
+def list_pos_payment_accounts(
+    db: Session, tenant_id: UUID, *, empresa_id: UUID | None = None
+) -> dict[str, list[dict[str, Any]]]:
+    """Opciones mínimas de bancos/cajas para el selector de cobro del POS (sin saldos contables)."""
+    emp_id = ensure_defaults_for_read(db, tenant_id, empresa_id).id
+    bank_rows = (
+        db.execute(
+            select(BankAccount)
+            .where(
+                BankAccount.tenant_id == tenant_id,
+                BankAccount.empresa_id == emp_id,
+                BankAccount.activa.is_(True),
+            )
+            .order_by(BankAccount.banco_nombre.asc())
+        )
+        .scalars()
+        .all()
+    )
+    cash_rows = (
+        db.execute(
+            select(Account)
+            .where(
+                Account.tenant_id == tenant_id,
+                Account.empresa_id == emp_id,
+                Account.activa.is_(True),
+                or_(
+                    Account.es_banco_caja.is_(True),
+                    Account.codigo.like("1.1.01%"),
+                    Account.codigo.like("1.1.02%"),
+                ),
+            )
+            .order_by(Account.codigo.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return {
+        "banks": [
+            {
+                "id": b.id,
+                "cuenta_contable_id": b.cuenta_contable_id,
+                "banco_nombre": b.banco_nombre,
+                "numero_cuenta": b.numero_cuenta or "",
+                "moneda": b.moneda or "VES",
+                "activa": b.activa,
+            }
+            for b in bank_rows
+        ],
+        "cash_accounts": [
+            {
+                "id": a.id,
+                "codigo": a.codigo,
+                "nombre": a.nombre,
+                "es_banco_caja": bool(a.es_banco_caja),
+                "activa": a.activa,
+            }
+            for a in cash_rows
+        ],
+    }

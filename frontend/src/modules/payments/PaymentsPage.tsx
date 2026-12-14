@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ApiError, apiForm, apiGet, apiPost, download } from '../../core/api';
-import { useAuth } from '../../core/auth';
+import { can, useAuth } from '../../core/auth';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case, type CaseDefinition } from '../../core/taxonomy';
@@ -133,6 +133,7 @@ export function PaymentsPage() {
   const [budgets, setBudgets] = useState<SupplierBudget[]>([]);
   const [deliveryNotes, setDeliveryNotes] = useState<DeliveryNote[]>([]);
   const [cases, setCases] = useState<Case[]>([]);
+  const [posCustomers, setPosCustomers] = useState<Case[]>([]);
   const [caseDefs, setCaseDefs] = useState<CaseDefinition[]>([]);
 
   const [loading, setLoading] = useState(true);
@@ -275,13 +276,38 @@ export function PaymentsPage() {
       const eqAmp = effectiveId ? `&empresa_id=${encodeURIComponent(effectiveId)}` : '';
       try {
         if (targetTab === 'pos') {
-          const [brs, whs] = await Promise.all([
+          const [brs, whs, custs] = await Promise.all([
             apiGet<Branch[]>(`/treasury/branches${eq}`).catch(() => [] as Branch[]),
             apiGet<Warehouse[]>(`/treasury/warehouses${eq}`).catch(() => [] as Warehouse[]),
+            apiGet<
+              Array<{
+                id: string;
+                codigo: string;
+                nombre: string;
+                rif: string;
+                direccion: string;
+                definicion_nombre: string;
+              }>
+            >('/treasury/pos/customers').catch(() => []),
           ]);
           if (reqId !== requestSeqRef.current) return;
           setBranches(Array.isArray(brs) ? brs : []);
           setWarehouses(Array.isArray(whs) ? whs : []);
+          setPosCustomers(
+            Array.isArray(custs)
+              ? custs.map((c) => ({
+                  id: c.id,
+                  definicion_id: '',
+                  definicion_nombre: c.definicion_nombre,
+                  codigo: c.codigo,
+                  nombre: c.nombre,
+                  datos: { rif: c.rif, direccion: c.direccion },
+                  activa: true,
+                  created_at: '',
+                  updated_at: '',
+                }))
+              : [],
+          );
         } else if (targetTab === 'cuentas') {
           const [pays, buds] = await Promise.all([
             apiGet<PaymentRecord[]>(`/treasury/payments${eq}`),
@@ -1198,10 +1224,11 @@ export function PaymentsPage() {
               branches={branches}
               warehouses={warehouses}
               products={products}
-              cases={cases}
+              cases={cases.length > 0 ? cases : posCustomers}
               banks={banks}
               accounts={accounts}
               fiscalConfig={fiscalConfig}
+              canSell={can(me, 'pos', 'vender') || can(me, 'pagos', 'crear')}
               onRefresh={async () => {
                 await loadAll();
               }}

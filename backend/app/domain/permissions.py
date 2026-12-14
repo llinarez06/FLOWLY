@@ -68,6 +68,13 @@ CATALOG: tuple[ModulePermissions, ...] = (
         "Movimientos de personal (los expedientes usan Casos y expedientes).",
     ),
     ModulePermissions(
+        "pos",
+        "POS / Caja",
+        ("leer", "vender"),
+        OPERACION,
+        "Punto de venta de la sucursal o tienda: carrito, cobro, Cashea y crédito.",
+    ),
+    ModulePermissions(
         "reportes",
         "Reportes y dashboards",
         ("leer", "exportar", "crear_definicion"),

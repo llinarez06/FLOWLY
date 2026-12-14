@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.deps import CurrentUser, get_db, require_any_permission, require_permission
+from app.modules.rbac.service import has_permission
 from app.modules.treasury import export_service, service
 from app.modules.treasury.models import (
     DeliveryNote,
@@ -53,6 +54,8 @@ from app.modules.treasury.schemas import (
     PaymentRead,
     PosCheckoutRequest,
     PosCheckoutResponse,
+    PosCustomerRead,
+    PosPaymentAccountsRead,
     ProductCreate,
     ProductRead,
     ProductUpdate,
@@ -67,6 +70,33 @@ from app.modules.treasury.schemas import (
 )
 
 router = APIRouter(prefix="/treasury", tags=["treasury"])
+
+# Lecturas que necesita el POS / Caja: disponibles con Pagos (leer) o POS (leer).
+_POS_OR_PAGOS_READ = require_any_permission(("pagos", "leer"), ("pos", "leer"))
+
+
+def _resolve_pos_company_scope(
+    db: Session,
+    current: CurrentUser,
+    empresa_id: UUID | None,
+    *,
+    all_companies: bool = False,
+    bypass_modules: tuple[str, ...] = ("pagos",),
+) -> tuple[UUID | None, bool, bool]:
+    """Restringe consultas POS de un usuario de sucursal a su empresa asignada.
+
+    Devuelve ``(empresa_id_efectivo, all_companies_efectivo, restringido_a_sucursal)``.
+    """
+    if current.is_super_admin or current.sucursal_empresa_id is None:
+        return empresa_id, all_companies, False
+    if any(has_permission(db, current.role_ids, mod, "leer") for mod in bypass_modules):
+        return empresa_id, all_companies, False
+    if all_companies or (empresa_id is not None and empresa_id != current.sucursal_empresa_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tu perfil de sucursal solo puede consultar la empresa asignada.",
+        )
+    return current.sucursal_empresa_id, False, True
 
 
 # --- Resumen KPI -------------------------------------------------------------
@@ -158,10 +188,11 @@ def upsert_mapping(
 @router.get("/fiscal-config", response_model=FiscalConfigRead)
 def get_fiscal_config(
     empresa_id: UUID | None = Query(default=None),
-    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    current: CurrentUser = Depends(_POS_OR_PAGOS_READ),
     db: Session = Depends(get_db),
 ) -> FiscalConfig:
-    return service.get_fiscal_config(db, current.tenant_id, empresa_id=empresa_id)
+    eff_empresa, _, _ = _resolve_pos_company_scope(db, current, empresa_id)
+    return service.get_fiscal_config(db, current.tenant_id, empresa_id=eff_empresa)
 
 
 @router.put("/fiscal-config", response_model=FiscalConfigRead)
@@ -182,12 +213,19 @@ def list_warehouses(
     empresa_id: UUID | None = Query(default=None),
     all_companies: bool = Query(default=False),
     current: CurrentUser = Depends(
-        require_any_permission(("pagos", "leer"), ("sucursales", "leer"))
+        require_any_permission(("pagos", "leer"), ("sucursales", "leer"), ("pos", "leer"))
     ),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
+    eff_empresa, eff_all, _ = _resolve_pos_company_scope(
+        db,
+        current,
+        empresa_id,
+        all_companies=all_companies,
+        bypass_modules=("pagos", "sucursales"),
+    )
     return service.list_warehouses(
-        db, current.tenant_id, empresa_id=empresa_id, all_companies=all_companies
+        db, current.tenant_id, empresa_id=eff_empresa, all_companies=eff_all
     )
 
 
@@ -217,13 +255,25 @@ def list_branches(
     empresa_id: UUID | None = Query(default=None),
     all_companies: bool = Query(default=False),
     current: CurrentUser = Depends(
-        require_any_permission(("sucursales", "leer"), ("usuarios", "leer"), ("pagos", "leer"))
+        require_any_permission(
+            ("sucursales", "leer"), ("usuarios", "leer"), ("pagos", "leer"), ("pos", "leer")
+        )
     ),
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    return service.list_branches(
-        db, current.tenant_id, empresa_id=empresa_id, all_companies=all_companies
+    eff_empresa, eff_all, restricted = _resolve_pos_company_scope(
+        db,
+        current,
+        empresa_id,
+        all_companies=all_companies,
+        bypass_modules=("pagos", "sucursales", "usuarios"),
     )
+    rows = service.list_branches(
+        db, current.tenant_id, empresa_id=eff_empresa, all_companies=eff_all
+    )
+    if restricted and current.sucursal_id is not None:
+        return [b for b in rows if b["id"] == current.sucursal_id]
+    return rows
 
 
 @router.post("/branches", response_model=BranchRead, status_code=status.HTTP_201_CREATED)
@@ -260,14 +310,15 @@ def list_products(
     categoria: str | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    current: CurrentUser = Depends(_POS_OR_PAGOS_READ),
     db: Session = Depends(get_db),
 ) -> list[Product]:
+    eff_empresa, _, _ = _resolve_pos_company_scope(db, current, empresa_id)
     return list(
         service.list_products(
             db,
             current.tenant_id,
-            empresa_id=empresa_id,
+            empresa_id=eff_empresa,
             q=q,
             almacen_id=almacen_id,
             sin_almacen=sin_almacen,
@@ -463,10 +514,14 @@ def create_journal(
 # --- Empresas (multi-empresa para todo Pagos y tesorería) --------------------
 @router.get("/companies", response_model=list[CompanyRead])
 def list_companies(
-    current: CurrentUser = Depends(require_permission("pagos", "leer")),
+    current: CurrentUser = Depends(_POS_OR_PAGOS_READ),
     db: Session = Depends(get_db),
 ) -> list[TreasuryCompany]:
-    return list(service.list_companies(db, current.tenant_id))
+    eff_empresa, _, restricted = _resolve_pos_company_scope(db, current, None)
+    companies = list(service.list_companies(db, current.tenant_id))
+    if restricted and eff_empresa is not None:
+        return [c for c in companies if c.id == eff_empresa]
+    return companies
 
 
 @router.post("/companies", response_model=CompanyRead, status_code=status.HTTP_201_CREATED)
@@ -638,9 +693,31 @@ def update_delivery_note(
 def pos_checkout(
     payload: PosCheckoutRequest,
     empresa_id: UUID | None = Query(default=None),
-    current: CurrentUser = Depends(require_permission("pagos", "crear")),
+    current: CurrentUser = Depends(
+        require_any_permission(("pos", "vender"), ("pagos", "crear"))
+    ),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     return service.create_pos_sale(
         db, current.tenant_id, payload, current, empresa_id=empresa_id
     )
+
+
+@router.get("/pos/customers", response_model=list[PosCustomerRead])
+def pos_customers(
+    q: str | None = Query(default=None, max_length=120),
+    limit: int = Query(default=300, ge=1, le=1000),
+    current: CurrentUser = Depends(_POS_OR_PAGOS_READ),
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return service.list_pos_customers(db, current.tenant_id, q=q, limit=limit)
+
+
+@router.get("/pos/payment-accounts", response_model=PosPaymentAccountsRead)
+def pos_payment_accounts(
+    empresa_id: UUID | None = Query(default=None),
+    current: CurrentUser = Depends(_POS_OR_PAGOS_READ),
+    db: Session = Depends(get_db),
+) -> dict[str, list[dict[str, Any]]]:
+    eff_empresa, _, _ = _resolve_pos_company_scope(db, current, empresa_id)
+    return service.list_pos_payment_accounts(db, current.tenant_id, empresa_id=eff_empresa)

@@ -114,6 +114,21 @@ export function InvoiceModal({ invoice, dynamicFields, onClose }: Props) {
               Saldo pendiente:{' '}
               <strong className="mono">{fmtMoney(invoice.saldo_pendiente, invoice.moneda)}</strong>
             </span>
+            {invoice.orden_codigo && (
+              <span className="muted small">
+                Orden: <strong className="mono">{invoice.orden_codigo}</strong>
+              </span>
+            )}
+            {invoice.modo === 'venta' && (
+              <span className="muted small">
+                Condición:{' '}
+                <strong>
+                  {invoice.condicion_pago === 'credito'
+                    ? `Crédito (${invoice.cantidad_cuotas ?? 0} cuotas · Inicial ${invoice.porcentaje_pago_inicial ?? '0'}%)`
+                    : 'Al contado'}
+                </strong>
+              </span>
+            )}
           </div>
         </div>
 

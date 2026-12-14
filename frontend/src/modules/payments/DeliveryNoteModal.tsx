@@ -109,8 +109,27 @@ export function DeliveryNoteModal({ note, config, onClose }: Props) {
                 Recibido por: <strong>{note.recibido_por}</strong>
               </span>
             )}
+            {note.orden_codigo && (
+              <span className="muted small">
+                Orden: <strong className="mono">{note.orden_codigo}</strong>
+              </span>
+            )}
+            {note.numero_factura && (
+              <span className="muted small">
+                Factura: <strong className="mono">{note.numero_factura}</strong>
+              </span>
+            )}
             {note.estado === 'devuelta' ? (
               <span className="pill reject subtle">Devolución procesada (inventario y dinero)</span>
+            ) : note.requiere_autorizacion && !note.autorizada ? (
+              <span className="pill alert subtle">
+                Pendiente de autorización (sin rebaja de inventario)
+              </span>
+            ) : note.requiere_autorizacion && note.autorizada ? (
+              <span className="pill ok subtle">
+                Autorizada{note.autorizado_por_nombre ? ` por ${note.autorizado_por_nombre}` : ''} ·
+                Inventario rebajado
+              </span>
             ) : (
               note.afecta_inventario && (
                 <span className="pill ok subtle">Inventario actualizado al emitir</span>

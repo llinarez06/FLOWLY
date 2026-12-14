@@ -18,6 +18,7 @@ import {
   type FiscalInvoice,
   type InventoryMovement,
   type JournalEntry,
+  type PaymentCondition,
   type PaymentMethod,
   type PaymentRecord,
   type Product,
@@ -168,6 +169,10 @@ export function PaymentsPage() {
   const [ordNotes, setOrdNotes] = useState('');
   const [ordLines, setOrdLines] = useState<DraftOrderLine[]>([]);
   const [ordInvoiceNow, setOrdInvoiceNow] = useState(false);
+  const [ordPaymentCondition, setOrdPaymentCondition] = useState<PaymentCondition>('contado');
+  const [ordInstallments, setOrdInstallments] = useState('3');
+  const [ordInitialPct, setOrdInitialPct] = useState('30');
+  const [ordDeliveryAddress, setOrdDeliveryAddress] = useState('');
   const [ordProvInv, setOrdProvInv] = useState('');
   const [ordProvCtrl, setOrdProvCtrl] = useState('');
   const [ordDynValues, setOrdDynValues] = useState<Record<string, string>>({});
@@ -190,6 +195,7 @@ export function PaymentsPage() {
   const [payBankId, setPayBankId] = useState('');
   const [payBankName, setPayBankName] = useState('');
   const [payBudgetId, setPayBudgetId] = useState('');
+  const [payCuotaNumero, setPayCuotaNumero] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<PaymentMethod>('pago_movil');
   const [payRef, setPayRef] = useState('');
@@ -433,7 +439,11 @@ export function PaymentsPage() {
     setOrdDue(isoDayFromToday(15));
     setOrdNotes('');
     setOrdLines([makeDraftLine(targetMode, activeProducts[0])]);
-    setOrdInvoiceNow(false);
+    setOrdInvoiceNow(targetMode === 'venta');
+    setOrdPaymentCondition('contado');
+    setOrdInstallments('3');
+    setOrdInitialPct('30');
+    setOrdDeliveryAddress('');
     setOrdProvInv('');
     setOrdProvCtrl('');
     setOrdDynValues(defaultDynamicValues());
@@ -443,6 +453,11 @@ export function PaymentsPage() {
 
   function handleSwitchOrderMode(nextMode: TreasuryMode) {
     setOrdMode(nextMode);
+    if (nextMode === 'venta') {
+      setOrdInvoiceNow(true);
+    } else {
+      setOrdPaymentCondition('contado');
+    }
     setOrdLines((lines) =>
       lines.map((line) => {
         const prod = productById.get(line.producto_id);
@@ -498,6 +513,17 @@ export function PaymentsPage() {
     return { gravado, exento, iva, total: gravado + exento + iva };
   }, [ordLines, ivaRate]);
 
+  const creditPreview = useMemo(() => {
+    if (ordMode !== 'venta' || ordPaymentCondition !== 'credito') return null;
+    const total = orderTotals.total;
+    const pct = Math.min(99.99, Math.max(0, Number(ordInitialPct) || 0));
+    const cuotas = Math.max(1, Math.min(60, Math.floor(Number(ordInstallments) || 1)));
+    const inicial = Math.round(total * (pct / 100) * 100) / 100;
+    const financiado = Math.max(0, Math.round((total - inicial) * 100) / 100);
+    const cuotaMonto = Math.round((financiado / cuotas) * 100) / 100;
+    return { pct, cuotas, inicial, financiado, cuotaMonto };
+  }, [ordMode, ordPaymentCondition, ordInitialPct, ordInstallments, orderTotals.total]);
+
   async function saveOrder() {
     if (!ordPartyName.trim()) {
       setOrderError(
@@ -519,6 +545,20 @@ export function PaymentsPage() {
       setOrderError('Agregue al menos un producto con cantidad mayor a cero.');
       return;
     }
+    const isCreditSale = ordMode === 'venta' && ordPaymentCondition === 'credito';
+    const parsedInstallments = Math.floor(Number(ordInstallments) || 0);
+    const parsedInitialPct = Number(ordInitialPct);
+    if (isCreditSale) {
+      if (parsedInstallments < 1 || parsedInstallments > 60) {
+        setOrderError('Para ventas a crédito indique entre 1 y 60 cuotas.');
+        return;
+      }
+      if (!Number.isFinite(parsedInitialPct) || parsedInitialPct < 0 || parsedInitialPct >= 100) {
+        setOrderError('El porcentaje de pago inicial debe estar entre 0% y menos de 100%.');
+        return;
+      }
+    }
+    const autoInvoicing = ordMode === 'venta' || ordInvoiceNow;
     setSavingOrder(true);
     setOrderError(null);
     try {
@@ -531,23 +571,30 @@ export function PaymentsPage() {
         fecha_vencimiento: ordDue || null,
         items,
         notas: ordNotes.trim() || null,
-        facturar_inmediato: ordInvoiceNow,
+        facturar_inmediato: autoInvoicing,
+        condicion_pago: ordMode === 'venta' ? ordPaymentCondition : 'contado',
+        cantidad_cuotas: isCreditSale ? parsedInstallments : 0,
+        porcentaje_pago_inicial: isCreditSale ? parsedInitialPct : 0,
+        direccion_entrega: ordMode === 'venta' ? ordDeliveryAddress.trim() : '',
         numero_factura_proveedor: ordMode === 'compra' ? ordProvInv.trim() || null : null,
         numero_control_proveedor: ordMode === 'compra' ? ordProvCtrl.trim() || null : null,
-        campos_dinamicos: ordInvoiceNow ? ordDynValues : {},
+        campos_dinamicos: autoInvoicing ? ordDynValues : {},
       });
       setOrderOpen(false);
       setMode(ordMode);
       const refreshed = await loadAll();
-      if (ordInvoiceNow) {
+      if (autoInvoicing) {
         const createdInvoice = refreshed?.invs.find((i) => i.orden_id === created.id);
         const archivedMsg = createdInvoice?.documento_categoria_nombre
           ? ` Factura archivada en el expediente (categoría «${createdInvoice.documento_categoria_nombre}»).`
           : '';
+        const dnInfo = created.numero_nota_entrega
+          ? ` Nota de entrega ${created.numero_nota_entrega} generada (pendiente de autorización para rebajar inventario).`
+          : ' Nota de entrega generada (pendiente de autorización para rebajar inventario).';
         setNotice(
           ordMode === 'compra'
             ? `Orden ${created.codigo} recibida y facturada. Inventario, CxP y contabilidad actualizados.${archivedMsg}`
-            : `Venta ${created.codigo} facturada. Inventario rebajado, factura fiscal emitida y asientos contabilizados.${archivedMsg}`,
+            : `Orden de venta ${created.codigo} facturada automáticamente (${created.numero_factura ?? createdInvoice?.numero_factura ?? 'CxC abierta'}).${dnInfo}${archivedMsg}`,
         );
         if (createdInvoice) setViewingInvoice(createdInvoice);
       } else {
@@ -619,11 +666,20 @@ export function PaymentsPage() {
   function openPaymentModal(invoice: FiscalInvoice) {
     const firstAcc = bankAccounts[0];
     const firstBank = firstAcc ? banks.find((b) => b.cuenta_contable_id === firstAcc.id) : undefined;
+    const nextTranche =
+      invoice.condicion_pago === 'credito'
+        ? (invoice.plan_cuotas ?? []).find((t) => t.estado !== 'pagada')
+        : undefined;
     setPayingInvoice(invoice);
     setPayBankId(firstAcc?.id ?? '');
     setPayBankName(firstBank?.banco_nombre ?? firstAcc?.nombre ?? '');
     setPayBudgetId('');
-    setPayAmount(String(toNum(invoice.saldo_pendiente)));
+    setPayCuotaNumero(nextTranche ? nextTranche.numero : null);
+    setPayAmount(
+      nextTranche
+        ? String(toNum(nextTranche.saldo_pendiente))
+        : String(toNum(invoice.saldo_pendiente)),
+    );
     setPayMethod('pago_movil');
     setPayRef('');
     setPayProviderName(
@@ -633,7 +689,7 @@ export function PaymentsPage() {
     setPayProviderDetails('');
     setPayVoucherFile(null);
     setPayDate(isoDayFromToday(0));
-    setPayNotes('');
+    setPayNotes(nextTranche ? nextTranche.etiqueta : '');
     setPaymentError(null);
   }
 
@@ -678,6 +734,7 @@ export function PaymentsPage() {
         factura_id: payingInvoice.id,
         cuenta_banco_id: payBankId,
         presupuesto_id: payingInvoice.modo === 'compra' ? payBudgetId || null : null,
+        cuota_numero: payingInvoice.condicion_pago === 'credito' ? payCuotaNumero : null,
         fecha_pago: payDate || null,
         monto: amount,
         metodo: payMethod,
@@ -1023,7 +1080,7 @@ export function PaymentsPage() {
                   <p className="card-sub">
                     {mode === 'compra'
                       ? 'Modo Compra activo: al recibir y facturar una orden, el inventario aumenta, se abre la CxP y se genera el asiento contable automáticamente.'
-                      : 'Modo Venta activo: al facturar una orden, se rebaja el inventario, se emite la factura fiscal correlativa y se contabilizan ingresos, CxC y costo de ventas.'}
+                      : 'Modo Venta activo: al crear una orden de venta, se factura automáticamente (abre CxC) y se genera su nota de entrega; el inventario se rebaja al autorizar la nota de entrega.'}
                   </p>
                 </div>
                 <button
@@ -1054,7 +1111,24 @@ export function PaymentsPage() {
                       const linkedInv = invoiceByOrderId.get(ord.id);
                       return (
                         <tr key={ord.id}>
-                          <td className="mono cell-main">{ord.codigo}</td>
+                          <td className="mono cell-main">
+                            <div>{ord.codigo}</div>
+                            {ord.modo === 'venta' && (
+                              <div className="cell-sub">
+                                {ord.condicion_pago === 'credito'
+                                  ? `Crédito · Inicial ${ord.porcentaje_pago_inicial ?? '0'}% + ${ord.cantidad_cuotas ?? 0} cuotas`
+                                  : 'Al contado'}
+                              </div>
+                            )}
+                            {ord.numero_nota_entrega && (
+                              <div className="cell-sub mono">
+                                {ord.numero_nota_entrega} ·{' '}
+                                {ord.nota_entrega_autorizada
+                                  ? 'Despacho autorizado'
+                                  : 'Pendiente de autorización'}
+                              </div>
+                            )}
+                          </td>
                           <td>
                             <div className="cell-main">{ord.contraparte_nombre}</div>
                             {ord.contraparte_rif && (
@@ -1112,26 +1186,42 @@ export function PaymentsPage() {
                             </span>
                           </td>
                           <td style={{ textAlign: 'right' }}>
-                            {ord.estado === 'pendiente' ? (
-                              <button
-                                type="button"
-                                className="primary btn-inline"
-                                onClick={() => openInvoiceOrderModal(ord)}
-                              >
-                                <Icon name="check" size={14} />
-                                {mode === 'compra'
-                                  ? 'Recibir y facturar'
-                                  : 'Facturar y rebajar stock'}
-                              </button>
-                            ) : linkedInv ? (
-                              <button
-                                type="button"
-                                className="ghost btn-inline"
-                                onClick={() => setViewingInvoice(linkedInv)}
-                              >
-                                <Icon name="eye" size={14} /> Ver factura
-                              </button>
-                            ) : null}
+                            <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
+                              {ord.estado === 'pendiente' ? (
+                                <button
+                                  type="button"
+                                  className="primary btn-inline"
+                                  onClick={() => openInvoiceOrderModal(ord)}
+                                >
+                                  <Icon name="check" size={14} />
+                                  {mode === 'compra'
+                                    ? 'Recibir y facturar'
+                                    : 'Emitir factura y nota de entrega'}
+                                </button>
+                              ) : linkedInv ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="ghost btn-inline"
+                                    onClick={() => setViewingInvoice(linkedInv)}
+                                  >
+                                    <Icon name="eye" size={14} /> Ver factura
+                                  </button>
+                                  {ord.modo === 'venta' && toNum(linkedInv.saldo_pendiente) > 0 && (
+                                    <button
+                                      type="button"
+                                      className="primary btn-inline"
+                                      onClick={() => {
+                                        setTab('cuentas');
+                                        openPaymentModal(linkedInv);
+                                      }}
+                                    >
+                                      <Icon name="banknote" size={14} /> Gestionar cobro
+                                    </button>
+                                  )}
+                                </>
+                              ) : null}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1217,13 +1307,32 @@ export function PaymentsPage() {
                             <td>
                               <div className="cell-main mono">{inv.numero_factura}</div>
                               <div className="cell-sub mono">Ctrl: {inv.numero_control || '—'}</div>
+                              {inv.orden_codigo && (
+                                <div className="cell-sub mono">Orden: {inv.orden_codigo}</div>
+                              )}
                             </td>
                             <td>
-                              <span
-                                className={`pill ${inv.modo === 'compra' ? 'alert' : 'ok'} subtle`}
-                              >
-                                {inv.modo === 'compra' ? 'CxP · Compra' : 'CxC · Venta'}
-                              </span>
+                              <div className="stack" style={{ gap: '0.2rem' }}>
+                                <span
+                                  className={`pill ${inv.modo === 'compra' ? 'alert' : 'ok'} subtle`}
+                                >
+                                  {inv.modo === 'compra' ? 'CxP · Compra' : 'CxC · Venta'}
+                                </span>
+                                {inv.modo === 'venta' && (
+                                  <span className="cell-sub">
+                                    {inv.condicion_pago === 'credito'
+                                      ? `Crédito · Inicial ${inv.porcentaje_pago_inicial ?? '0'}% + ${inv.cantidad_cuotas ?? 0} cuotas`
+                                      : 'Al contado'}
+                                  </span>
+                                )}
+                                {inv.condicion_pago === 'credito' &&
+                                  (inv.plan_cuotas?.length ?? 0) > 0 && (
+                                    <span className="cell-sub">
+                                      {inv.plan_cuotas!.filter((t) => t.estado === 'pagada').length}
+                                      /{inv.plan_cuotas!.length} tramos cubiertos
+                                    </span>
+                                  )}
+                              </div>
                             </td>
                             <td>
                               <div className="cell-main">
@@ -1337,7 +1446,15 @@ export function PaymentsPage() {
                                 : 'Cobro de cliente'}
                             </span>
                           </td>
-                          <td className="mono">{p.numero_factura}</td>
+                          <td className="mono">
+                            <div>{p.numero_factura}</div>
+                            {p.orden_codigo && (
+                              <div className="cell-sub mono">Orden: {p.orden_codigo}</div>
+                            )}
+                            {p.etiqueta_cuota && (
+                              <div className="cell-sub">{p.etiqueta_cuota}</div>
+                            )}
+                          </td>
                           <td>
                             <div className="cell-main">
                               {p.proveedor_nombre || p.contraparte_nombre}
@@ -1511,13 +1628,11 @@ export function PaymentsPage() {
                 <Icon name="save" size={15} />
                 {savingOrder
                   ? 'Procesando…'
-                  : ordInvoiceNow
-                    ? ordMode === 'compra'
+                  : ordMode === 'venta'
+                    ? 'Generar orden, factura y nota de entrega'
+                    : ordInvoiceNow
                       ? 'Crear, recibir y facturar'
-                      : 'Vender, rebajar stock y facturar'
-                    : ordMode === 'compra'
-                      ? 'Guardar orden de compra'
-                      : 'Guardar orden de venta'}
+                      : 'Guardar orden de compra'}
               </button>
             </>
           }
@@ -1652,7 +1767,13 @@ export function PaymentsPage() {
 
             <div className="columns-editor">
               <div className="columns-head">
-                <span>Productos ({ordMode === 'venta' ? 'rebaja stock al facturar' : 'ingresa stock al facturar'})</span>
+                <span>
+                  Productos (
+                  {ordMode === 'venta'
+                    ? 'rebaja stock al autorizar nota de entrega'
+                    : 'ingresa stock al facturar'}
+                  )
+                </span>
                 <button
                   type="button"
                   className="ghost"
@@ -1745,16 +1866,105 @@ export function PaymentsPage() {
               </span>
             </div>
 
-            <label className="inline-check">
-              <input
-                type="checkbox"
-                checked={ordInvoiceNow}
-                onChange={(e) => setOrdInvoiceNow(e.target.checked)}
-              />{' '}
-              {ordMode === 'compra'
-                ? 'Recibir y facturar de inmediato (incrementa inventario, abre CxP y genera asiento)'
-                : 'Facturar y rebajar inventario de inmediato (emite factura fiscal, abre CxC y contabiliza)'}
-            </label>
+            {ordMode === 'venta' ? (
+              <>
+                <div className="form-row">
+                  <div className="field">
+                    <label htmlFor="ord-payment-condition">Método de pago de la venta *</label>
+                    <select
+                      id="ord-payment-condition"
+                      value={ordPaymentCondition}
+                      onChange={(e) => setOrdPaymentCondition(e.target.value as PaymentCondition)}
+                    >
+                      <option value="contado">Al contado</option>
+                      <option value="credito">A crédito (pago inicial y cuotas)</option>
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="ord-delivery-address">Dirección de entrega (opcional)</label>
+                    <input
+                      id="ord-delivery-address"
+                      placeholder="Dirección de despacho para la nota de entrega"
+                      value={ordDeliveryAddress}
+                      onChange={(e) => setOrdDeliveryAddress(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {ordPaymentCondition === 'credito' && (
+                  <>
+                    <div className="form-row">
+                      <div className="field">
+                        <label htmlFor="ord-initial-pct">Porcentaje de pago inicial (%) *</label>
+                        <input
+                          id="ord-initial-pct"
+                          type="number"
+                          min="0"
+                          max="99.99"
+                          step="0.5"
+                          value={ordInitialPct}
+                          onChange={(e) => setOrdInitialPct(e.target.value)}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="ord-installments">Cantidad de cuotas *</label>
+                        <input
+                          id="ord-installments"
+                          type="number"
+                          min="1"
+                          max="60"
+                          step="1"
+                          value={ordInstallments}
+                          onChange={(e) => setOrdInstallments(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    {creditPreview && (
+                      <div className="fiscal-summary-strip">
+                        <span>
+                          Pago inicial ({creditPreview.pct}%):{' '}
+                          <strong className="mono">
+                            {fmtMoney(creditPreview.inicial, currency)}
+                          </strong>
+                        </span>
+                        <span>
+                          Saldo financiado:{' '}
+                          <strong className="mono">
+                            {fmtMoney(creditPreview.financiado, currency)}
+                          </strong>
+                        </span>
+                        <span>
+                          {creditPreview.cuotas}{' '}
+                          {creditPreview.cuotas === 1 ? 'cuota de' : 'cuotas de'}:{' '}
+                          <strong className="mono">
+                            {fmtMoney(creditPreview.cuotaMonto, currency)}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div className="fiscal-impact-note">
+                  <Icon name="shield-check" size={15} />
+                  <span>
+                    Al generar esta orden de venta se emite automáticamente la factura fiscal (abre
+                    la cuenta por cobrar al cliente) y se crea la nota de entrega pendiente de
+                    autorización. El inventario se rebaja únicamente cuando un rol habilitado
+                    autoriza el despacho.
+                  </span>
+                </div>
+              </>
+            ) : (
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={ordInvoiceNow}
+                  onChange={(e) => setOrdInvoiceNow(e.target.checked)}
+                />{' '}
+                Recibir y facturar de inmediato (incrementa inventario, abre CxP y genera asiento)
+              </label>
+            )}
 
             {ordInvoiceNow && ordMode === 'compra' && (
               <div className="form-row">
@@ -1779,7 +1989,8 @@ export function PaymentsPage() {
               </div>
             )}
 
-            {ordInvoiceNow && (fiscalConfig?.campos_dinamicos?.length ?? 0) > 0 && (
+            {(ordMode === 'venta' || ordInvoiceNow) &&
+              (fiscalConfig?.campos_dinamicos?.length ?? 0) > 0 && (
               <div className="form-row">
                 {fiscalConfig?.campos_dinamicos.map((f) => (
                   <div className="field" key={f.key}>
@@ -1985,6 +2196,11 @@ export function PaymentsPage() {
                     : payingInvoice.receptor_nombre}
                 </strong>
               </span>
+              {payingInvoice.orden_codigo && (
+                <span>
+                  Orden: <strong className="mono">{payingInvoice.orden_codigo}</strong>
+                </span>
+              )}
               <span>
                 Saldo pendiente:{' '}
                 <strong className="mono">
@@ -1992,6 +2208,91 @@ export function PaymentsPage() {
                 </strong>
               </span>
             </div>
+
+            {payingInvoice.modo === 'venta' &&
+              payingInvoice.condicion_pago === 'credito' &&
+              (payingInvoice.plan_cuotas?.length ?? 0) > 0 && (
+                <div className="columns-editor">
+                  <div className="columns-head">
+                    <span>
+                      Plan de crédito ({payingInvoice.cantidad_cuotas ?? 0} cuotas · Inicial{' '}
+                      {payingInvoice.porcentaje_pago_inicial ?? '0'}%)
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => {
+                        setPayCuotaNumero(null);
+                        setPayAmount(String(toNum(payingInvoice.saldo_pendiente)));
+                        setPayNotes('Liquidación total del saldo pendiente');
+                      }}
+                    >
+                      Liquidar saldo total
+                    </button>
+                  </div>
+                  <div className="table-scroll">
+                    <table className="data compact">
+                      <thead>
+                        <tr>
+                          <th>Tramo</th>
+                          <th>Vence</th>
+                          <th className="num">Monto</th>
+                          <th className="num">Pendiente</th>
+                          <th>Estado</th>
+                          <th />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {payingInvoice.plan_cuotas!.map((tramo) => {
+                          const isSelected = payCuotaNumero === tramo.numero;
+                          return (
+                            <tr key={tramo.numero}>
+                              <td className="cell-main">{tramo.etiqueta}</td>
+                              <td>{formatDate(tramo.fecha_vencimiento)}</td>
+                              <td className="num">{fmtMoney(tramo.monto, payingInvoice.moneda)}</td>
+                              <td className="num cell-main">
+                                {fmtMoney(tramo.saldo_pendiente, payingInvoice.moneda)}
+                              </td>
+                              <td>
+                                <span
+                                  className={`pill ${
+                                    tramo.estado === 'pagada'
+                                      ? 'ok'
+                                      : tramo.estado === 'parcial'
+                                        ? 'progress'
+                                        : 'alert'
+                                  }`}
+                                >
+                                  {tramo.estado === 'pagada'
+                                    ? 'Pagada'
+                                    : tramo.estado === 'parcial'
+                                      ? 'Parcial'
+                                      : 'Pendiente'}
+                                </span>
+                              </td>
+                              <td style={{ textAlign: 'right' }}>
+                                {tramo.estado !== 'pagada' && (
+                                  <button
+                                    type="button"
+                                    className={isSelected ? 'primary btn-inline' : 'ghost btn-inline'}
+                                    onClick={() => {
+                                      setPayCuotaNumero(tramo.numero);
+                                      setPayAmount(String(toNum(tramo.saldo_pendiente)));
+                                      setPayNotes(tramo.etiqueta);
+                                    }}
+                                  >
+                                    {isSelected ? 'Seleccionada' : 'Cobrar'}
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
             <div className="field">
               <label htmlFor="pay-bank">Cuenta bancaria o caja afectada *</label>

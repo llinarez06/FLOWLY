@@ -54,6 +54,7 @@ const ACTION_LABELS: Record<string, string> = {
   aprobar_movimiento: 'Aprobar movimiento',
   aprobar: 'Aprobar',
   conciliar: 'Conciliar',
+  autorizar_entrega: 'Autorizar nota de entrega',
   exportar: 'Exportar',
   crear_definicion: 'Crear definición',
   iniciar: 'Iniciar',

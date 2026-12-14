@@ -1,6 +1,7 @@
 /** Tipos y utilidades del módulo Pagos y tesorería (inventario, facturación fiscal y contabilidad). */
 
 export type TreasuryMode = 'compra' | 'venta';
+export type PaymentCondition = 'contado' | 'credito';
 export type AccountType = 'activo' | 'pasivo' | 'patrimonio' | 'ingreso' | 'gasto';
 export type AccountNature = 'deudora' | 'acreedora';
 export type PaymentMethod =
@@ -190,6 +191,16 @@ export type OrderItemLine = {
   total: string;
 };
 
+export type CreditInstallment = {
+  numero: number;
+  etiqueta: string;
+  fecha_vencimiento: string;
+  monto: string;
+  monto_pagado: string;
+  saldo_pendiente: string;
+  estado: 'pendiente' | 'parcial' | 'pagada';
+};
+
 export type TreasuryOrder = {
   id: string;
   modo: TreasuryMode;
@@ -205,6 +216,18 @@ export type TreasuryOrder = {
   monto_exento: string;
   monto_iva: string;
   total: string;
+  condicion_pago?: PaymentCondition;
+  cantidad_cuotas?: number;
+  porcentaje_pago_inicial?: string;
+  monto_pago_inicial?: string;
+  factura_id?: string | null;
+  numero_factura?: string | null;
+  factura_estado_pago?: 'pendiente' | 'parcial' | 'pagada' | 'anulada' | null;
+  factura_saldo_pendiente?: string | null;
+  nota_entrega_id?: string | null;
+  numero_nota_entrega?: string | null;
+  nota_entrega_estado?: DeliveryNoteStatus | null;
+  nota_entrega_autorizada?: boolean | null;
   items: OrderItemLine[];
   notas: string | null;
   created_at: string;
@@ -215,6 +238,7 @@ export type FiscalInvoice = {
   id: string;
   modo: TreasuryMode;
   orden_id: string | null;
+  orden_codigo?: string | null;
   caso_id: string | null;
   numero_factura: string;
   numero_control: string;
@@ -234,6 +258,15 @@ export type FiscalInvoice = {
   total: string;
   saldo_pendiente: string;
   estado_pago: 'pendiente' | 'parcial' | 'pagada' | 'anulada';
+  condicion_pago?: PaymentCondition;
+  cantidad_cuotas?: number;
+  porcentaje_pago_inicial?: string;
+  monto_pago_inicial?: string;
+  plan_cuotas?: CreditInstallment[];
+  nota_entrega_id?: string | null;
+  nota_entrega_numero?: string | null;
+  nota_entrega_estado?: DeliveryNoteStatus | null;
+  nota_entrega_autorizada?: boolean | null;
   items: OrderItemLine[];
   campos_dinamicos: Record<string, string | number>;
   pie_legal: string;
@@ -246,6 +279,8 @@ export type PaymentRecord = {
   id: string;
   tipo: 'pago_proveedor' | 'cobro_cliente';
   factura_id: string;
+  orden_id?: string | null;
+  orden_codigo?: string | null;
   numero_factura: string;
   contraparte_nombre: string;
   cuenta_banco_id: string;
@@ -253,6 +288,8 @@ export type PaymentRecord = {
   cuenta_banco_nombre: string;
   presupuesto_id?: string | null;
   presupuesto_nombre?: string | null;
+  cuota_numero?: number | null;
+  etiqueta_cuota?: string | null;
   fecha_pago: string;
   monto: string;
   metodo: PaymentMethod;
@@ -375,7 +412,9 @@ export type DeliveryNote = {
   modo: TreasuryMode;
   numero_nota: string;
   orden_id: string | null;
+  orden_codigo?: string | null;
   factura_id: string | null;
+  numero_factura?: string | null;
   caso_id: string | null;
   contraparte_nombre: string;
   contraparte_rif: string;
@@ -386,6 +425,11 @@ export type DeliveryNote = {
   fecha_entrega: string | null;
   estado: DeliveryNoteStatus;
   afecta_inventario: boolean;
+  requiere_autorizacion?: boolean;
+  autorizada?: boolean;
+  autorizado_por?: string | null;
+  autorizado_por_nombre?: string;
+  autorizado_at?: string | null;
   items: DeliveryNoteItem[];
   observaciones: string | null;
   documento_id?: string | null;

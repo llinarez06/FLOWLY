@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, apiPatch, apiPost } from '../../core/api';
+import { can, useAuth } from '../../core/auth';
 import { toast } from '../../core/toast';
 import { isoDayFromToday } from '../../core/ops';
 import { formatDate, type Case } from '../../core/taxonomy';
@@ -75,7 +76,10 @@ export function DeliveryNotesTab({
   onRefresh,
   onNotice,
 }: Props) {
+  const me = useAuth((s) => s.me);
+  const canAuthorizeDelivery = can(me, 'pagos', 'autorizar_entrega');
   const companyQuery = companyId ? `?empresa_id=${encodeURIComponent(companyId)}` : '';
+  const [authorizingId, setAuthorizingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<
     'todas' | 'venta' | 'compra' | 'pendientes' | 'entregada' | 'devuelta'
   >('todas');
@@ -373,6 +377,25 @@ export function DeliveryNotesTab({
     setFormError(null);
   }
 
+  async function authorizeNote(note: DeliveryNote) {
+    setAuthorizingId(note.id);
+    try {
+      const updated = await apiPost<DeliveryNote>(
+        `/treasury/delivery-notes/${note.id}/authorize`,
+        {},
+      );
+      await onRefresh();
+      onNotice(
+        `Nota de entrega ${updated.numero_nota} autorizada. El inventario fue rebajado y el despacho quedó habilitado.`,
+      );
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : 'No se pudo autorizar la nota de entrega';
+      toast.error(msg, 'Error al autorizar despacho');
+    } finally {
+      setAuthorizingId(null);
+    }
+  }
+
   async function saveConfirm() {
     if (!confirming) return;
     setSaving(true);
@@ -482,7 +505,15 @@ export function DeliveryNotesTab({
                 const st = DELIVERY_STATUS_META[n.estado];
                 return (
                   <tr key={n.id} className="row-click" onClick={() => setViewing(n)}>
-                    <td className="mono cell-main">{n.numero_nota}</td>
+                    <td className="mono cell-main">
+                      <div>{n.numero_nota}</div>
+                      {n.orden_codigo && (
+                        <div className="cell-sub mono">Orden: {n.orden_codigo}</div>
+                      )}
+                      {n.numero_factura && (
+                        <div className="cell-sub mono">Fac: {n.numero_factura}</div>
+                      )}
+                    </td>
                     <td>
                       <span className={`pill ${n.modo === 'venta' ? 'ok' : 'progress'} subtle`}>
                         {n.modo === 'venta' ? 'Despacho · Venta' : 'Recepción · Compra'}
@@ -525,16 +556,54 @@ export function DeliveryNotesTab({
                       )}
                     </td>
                     <td>
-                      <span className={`pill ${st.pill}`}>
-                        <span className="dot" /> {st.label}
-                      </span>
+                      <div className="stack" style={{ gap: '0.25rem' }}>
+                        {n.requiere_autorizacion && !n.autorizada && n.estado !== 'devuelta' && n.estado !== 'anulada' ? (
+                          <span className="pill alert">
+                            <span className="dot" /> Pendiente de autorización
+                          </span>
+                        ) : (
+                          <span className={`pill ${st.pill}`}>
+                            <span className="dot" /> {st.label}
+                          </span>
+                        )}
+                        {n.requiere_autorizacion && n.autorizada && (
+                          <span className="cell-sub">
+                            Autorizada{n.autorizado_por_nombre ? ` · ${n.autorizado_por_nombre}` : ''} (stock rebajado)
+                          </span>
+                        )}
+                        {n.requiere_autorizacion && !n.autorizada && n.estado !== 'devuelta' && n.estado !== 'anulada' && (
+                          <span className="cell-sub">Sin rebaja de inventario aún</span>
+                        )}
+                      </div>
                     </td>
                     <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
                       <div className="actions-row" style={{ justifyContent: 'flex-end' }}>
                         <button type="button" className="ghost" onClick={() => setViewing(n)}>
                           <Icon name="eye" size={14} /> Ver
                         </button>
-                        {n.estado !== 'entregada' &&
+                        {n.requiere_autorizacion &&
+                          !n.autorizada &&
+                          n.estado !== 'devuelta' &&
+                          n.estado !== 'anulada' &&
+                          (canAuthorizeDelivery ? (
+                            <button
+                              type="button"
+                              className="primary btn-inline"
+                              disabled={authorizingId === n.id}
+                              onClick={() => void authorizeNote(n)}
+                            >
+                              <Icon name="shield-check" size={14} />
+                              {authorizingId === n.id
+                                ? 'Autorizando…'
+                                : 'Autorizar y rebajar stock'}
+                            </button>
+                          ) : (
+                            <span className="pill subtle" title="Requiere permiso pagos:autorizar_entrega">
+                              Requiere rol autorizado
+                            </span>
+                          ))}
+                        {!(n.requiere_autorizacion && !n.autorizada) &&
+                          n.estado !== 'entregada' &&
                           n.estado !== 'devuelta' &&
                           n.estado !== 'anulada' && (
                             <button

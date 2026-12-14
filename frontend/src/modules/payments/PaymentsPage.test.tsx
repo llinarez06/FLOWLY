@@ -343,8 +343,10 @@ describe('PaymentsPage', () => {
       target: { value: 'case-prov-1' },
     });
     expect(screen.getByText(/el PDF se guardará automáticamente/i)).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText(/Facturar y rebajar inventario de inmediato/i));
-    fireEvent.click(screen.getByRole('button', { name: /Vender, rebajar stock y facturar/i }));
+    expect(screen.getByText(/se emite automáticamente la factura fiscal/i)).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: /Generar orden, factura y nota de entrega/i }),
+    );
 
     await waitFor(() =>
       expect(apiMock.apiPost).toHaveBeenCalledWith(
@@ -505,5 +507,162 @@ describe('PaymentsPage', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Inventario/i }));
     expect(await screen.findByText('Servidor Rack Empresa 2')).toBeInTheDocument();
     expect(screen.queryByText('Laptop Corporativa 14"')).not.toBeInTheDocument();
+  });
+
+  it('crea orden de venta a crédito con inicial y cuotas y gestiona el cobro en CxC', async () => {
+    const creditInvoice = {
+      id: 'inv-venta-1',
+      modo: 'venta',
+      orden_id: 'ord-venta-1',
+      orden_codigo: 'OV-0001',
+      caso_id: null,
+      numero_factura: '00-000010',
+      numero_control: '00-000010',
+      fecha_emision: '2026-12-14',
+      fecha_vencimiento: '2027-03-14',
+      emisor_nombre: 'BitConsulting Demo, C.A.',
+      emisor_rif: 'J-40123456-7',
+      emisor_direccion: 'Caracas',
+      receptor_nombre: 'Cliente Crédito S.A.',
+      receptor_rif: 'J-33333333-3',
+      receptor_direccion: 'Av. Bolívar',
+      moneda: 'VES',
+      alicuota_iva: '16.00',
+      subtotal_gravado: '1000.00',
+      subtotal_exento: '0.00',
+      monto_iva: '160.00',
+      total: '1160.00',
+      saldo_pendiente: '1160.00',
+      estado_pago: 'pendiente',
+      condicion_pago: 'credito',
+      cantidad_cuotas: 3,
+      porcentaje_pago_inicial: '25.00',
+      monto_pago_inicial: '290.00',
+      plan_cuotas: [
+        {
+          numero: 0,
+          etiqueta: 'Pago inicial (25%)',
+          fecha_vencimiento: '2026-12-14',
+          monto: '290.00',
+          monto_pagado: '0.00',
+          saldo_pendiente: '290.00',
+          estado: 'pendiente',
+        },
+        {
+          numero: 1,
+          etiqueta: 'Cuota 1 de 3',
+          fecha_vencimiento: '2027-01-13',
+          monto: '290.00',
+          monto_pagado: '0.00',
+          saldo_pendiente: '290.00',
+          estado: 'pendiente',
+        },
+      ],
+      items: [],
+      campos_dinamicos: {},
+      pie_legal: '',
+      created_at: '2026-12-14T10:00:00Z',
+    };
+
+    const baseImpl = apiMock.apiGet.getMockImplementation();
+    apiMock.apiGet.mockImplementation((path: string) => {
+      if (path.startsWith('/treasury/invoices')) return Promise.resolve([creditInvoice]);
+      return baseImpl ? baseImpl(path) : Promise.resolve([]);
+    });
+
+    apiMock.apiPost.mockImplementation((path: string) => {
+      if (path.startsWith('/treasury/orders')) {
+        return Promise.resolve({
+          id: 'ord-venta-1',
+          modo: 'venta',
+          codigo: 'OV-0001',
+          estado: 'facturada',
+          condicion_pago: 'credito',
+          cantidad_cuotas: 3,
+          porcentaje_pago_inicial: '25.00',
+          monto_pago_inicial: '290.00',
+          factura_id: 'inv-venta-1',
+          numero_factura: '00-000010',
+          nota_entrega_id: 'dn-venta-1',
+          numero_nota_entrega: 'NE-000001',
+          nota_entrega_autorizada: false,
+        });
+      }
+      return Promise.resolve({
+        id: 'pay-cxc-1',
+        tipo: 'cobro_cliente',
+        factura_id: 'inv-venta-1',
+        orden_codigo: 'OV-0001',
+        numero_factura: '00-000010',
+        cuota_numero: 0,
+        etiqueta_cuota: 'Pago inicial',
+        monto: '290.00',
+      });
+    });
+
+    renderPayments();
+    await screen.findByText('Pagos y tesorería');
+
+    // Cambiar a modo Venta y abrir modal de nueva orden
+    fireEvent.click(screen.getByRole('button', { name: /Modo Venta/i }));
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /Crear Orden de compra o venta/i })[0]!,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Nombre del cliente/i), {
+      target: { value: 'Cliente Crédito S.A.' },
+    });
+    fireEvent.change(screen.getByLabelText(/Método de pago de la venta/i), {
+      target: { value: 'credito' },
+    });
+    fireEvent.change(screen.getByLabelText(/Porcentaje de pago inicial/i), {
+      target: { value: '25' },
+    });
+    fireEvent.change(screen.getByLabelText(/Cantidad de cuotas/i), {
+      target: { value: '3' },
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Generar orden, factura y nota de entrega/i }),
+    );
+
+    await waitFor(() =>
+      expect(apiMock.apiPost).toHaveBeenCalledWith(
+        '/treasury/orders?empresa_id=comp-1',
+        expect.objectContaining({
+          modo: 'venta',
+          facturar_inmediato: true,
+          condicion_pago: 'credito',
+          cantidad_cuotas: 3,
+          porcentaje_pago_inicial: 25,
+        }),
+      ),
+    );
+
+    // Cerrar visor de factura si se abrió automáticamente y gestionar cobro en CxC
+    const closeBtns = screen.queryAllByRole('button', { name: /^Cerrar$/i });
+    if (closeBtns.length > 0) fireEvent.click(closeBtns[0]);
+
+    fireEvent.click(screen.getByRole('tab', { name: /CxC y Cobros/i }));
+    expect(await screen.findByText(/Orden: OV-0001/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Registrar cobro/i }));
+    expect(await screen.findByText(/Pago inicial \(25%\)/i)).toBeInTheDocument();
+
+    const amountInput = screen.getByLabelText(/Monto \*/i) as HTMLInputElement;
+    expect(amountInput.value).toBe('290');
+
+    fireEvent.click(screen.getByRole('button', { name: /Confirmar cobro/i }));
+
+    await waitFor(() =>
+      expect(apiMock.apiPost).toHaveBeenCalledWith(
+        '/treasury/payments',
+        expect.objectContaining({
+          factura_id: 'inv-venta-1',
+          cuota_numero: 0,
+          monto: 290,
+        }),
+      ),
+    );
   });
 });

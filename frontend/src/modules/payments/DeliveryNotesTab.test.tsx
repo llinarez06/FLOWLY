@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAuth } from '../../core/auth';
 
 const apiMock = vi.hoisted(() => ({
   apiPost: vi.fn(),
@@ -274,5 +275,113 @@ describe('DeliveryNotesTab', () => {
         motivo_devolucion: 'Equipo defectuoso',
       }),
     );
+  });
+
+  it('muestra autorización de nota de entrega solo a roles con pagos:autorizar_entrega y dispara POST /authorize', async () => {
+    const pendingAuthNote: DeliveryNote = {
+      ...sampleNote,
+      id: 'dn-pending-auth',
+      numero_nota: 'NE-000002',
+      orden_codigo: 'OV-0001',
+      numero_factura: '00-000001',
+      estado: 'pendiente',
+      afecta_inventario: false,
+      requiere_autorizacion: true,
+      autorizada: false,
+    };
+
+    // 1. Perfil operador sin permiso autorizar_entrega
+    useAuth.setState({
+      me: {
+        id: 'u-op',
+        tenant_id: 't-1',
+        email: 'op@demo.com',
+        full_name: 'Operador Tienda',
+        role_ids: ['r-op'],
+        is_super_admin: false,
+        permissions: { pagos: ['leer', 'crear'] },
+      },
+    });
+
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const onNotice = vi.fn();
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <DeliveryNotesTab
+          companyId="comp-1"
+          mode="venta"
+          notes={[pendingAuthNote]}
+          orders={[sampleOrder]}
+          invoices={[sampleInvoice]}
+          products={[sampleProduct]}
+          cases={[]}
+          banks={[sampleBank]}
+          payments={[]}
+          currency="VES"
+          fiscalConfig={null}
+          onRefresh={onRefresh}
+          onNotice={onNotice}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText(/Pendiente de autorización/i)).toBeInTheDocument();
+    expect(screen.getByText(/Requiere rol autorizado/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Autorizar y rebajar stock/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Confirmar entrega/i })).not.toBeInTheDocument();
+
+    // 2. Perfil supervisor con permiso autorizar_entrega
+    useAuth.setState({
+      me: {
+        id: 'u-sup',
+        tenant_id: 't-1',
+        email: 'sup@demo.com',
+        full_name: 'Supervisor Despacho',
+        role_ids: ['r-sup'],
+        is_super_admin: false,
+        permissions: { pagos: ['leer', 'editar', 'autorizar_entrega'] },
+      },
+    });
+    apiMock.apiPost.mockResolvedValue({
+      ...pendingAuthNote,
+      estado: 'en_transito',
+      autorizada: true,
+      afecta_inventario: true,
+      autorizado_por_nombre: 'Supervisor Despacho',
+    });
+
+    rerender(
+      <MemoryRouter>
+        <DeliveryNotesTab
+          companyId="comp-1"
+          mode="venta"
+          notes={[pendingAuthNote]}
+          orders={[sampleOrder]}
+          invoices={[sampleInvoice]}
+          products={[sampleProduct]}
+          cases={[]}
+          banks={[sampleBank]}
+          payments={[]}
+          currency="VES"
+          fiscalConfig={null}
+          onRefresh={onRefresh}
+          onNotice={onNotice}
+        />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Autorizar y rebajar stock/i }));
+
+    await waitFor(() =>
+      expect(apiMock.apiPost).toHaveBeenCalledWith(
+        '/treasury/delivery-notes/dn-pending-auth/authorize',
+        {},
+      ),
+    );
+    expect(onRefresh).toHaveBeenCalled();
+    useAuth.setState({ me: null });
   });
 });

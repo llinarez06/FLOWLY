@@ -6,7 +6,7 @@ import hashlib
 import io
 import re
 from collections.abc import Iterator, Sequence
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
@@ -58,6 +58,7 @@ from app.modules.treasury.schemas import (
     BranchUpdate,
     CompanyCreate,
     CompanyUpdate,
+    DeliveryNoteAuthorizeRequest,
     DeliveryNoteCreate,
     DeliveryNoteUpdate,
     FiscalConfigUpdate,
@@ -1616,6 +1617,32 @@ def list_orders(
     )
 
 
+def _normalize_payment_terms(
+    *,
+    modo: str,
+    condicion_pago: str,
+    cantidad_cuotas: int,
+    porcentaje_pago_inicial: Decimal,
+    total: Decimal,
+) -> tuple[str, int, Decimal, Decimal]:
+    """Valida y calcula la condición de pago (contado vs crédito con inicial y cuotas)."""
+    if modo != "venta" or condicion_pago != "credito":
+        return "contado", 0, Decimal("0.00"), Decimal("0.00")
+    if cantidad_cuotas < 1 or cantidad_cuotas > 60:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="En una orden de venta a crédito debe definir entre 1 y 60 cuotas",
+        )
+    pct = _q2(porcentaje_pago_inicial)
+    if pct < Decimal("0.00") or pct >= Decimal("100.00"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El porcentaje de pago inicial debe estar entre 0% y menos de 100%",
+        )
+    monto_inicial = _q2(total * pct / Decimal("100"))
+    return "credito", int(cantidad_cuotas), pct, monto_inicial
+
+
 def create_order(
     db: Session,
     tenant_id: UUID,
@@ -1677,8 +1704,16 @@ def create_order(
         )
 
     total = _q2(subtotal_gravado + subtotal_exento + monto_iva)
+    condicion_pago, cantidad_cuotas, pct_inicial, monto_inicial = _normalize_payment_terms(
+        modo=payload.modo,
+        condicion_pago=payload.condicion_pago,
+        cantidad_cuotas=payload.cantidad_cuotas,
+        porcentaje_pago_inicial=payload.porcentaje_pago_inicial,
+        total=total,
+    )
     emision = payload.fecha_emision or date.today()
-    vencimiento = payload.fecha_vencimiento or (emision + timedelta(days=30))
+    default_due_days = 30 * cantidad_cuotas if condicion_pago == "credito" else 30
+    vencimiento = payload.fecha_vencimiento or (emision + timedelta(days=default_due_days))
     order = TreasuryOrder(
         tenant_id=tenant_id,
         empresa_id=emp_id,
@@ -1695,6 +1730,10 @@ def create_order(
         monto_exento=_q2(subtotal_exento),
         monto_iva=_q2(monto_iva),
         total=total,
+        condicion_pago=condicion_pago,
+        cantidad_cuotas=cantidad_cuotas,
+        porcentaje_pago_inicial=pct_inicial,
+        monto_pago_inicial=monto_inicial,
         items=items_data,
         notas=(payload.notas or "").strip() or None,
         creado_por=actor.id,
@@ -1710,11 +1749,19 @@ def create_order(
         entidad_id=order.id,
         caso_id=order.caso_id,
         descripcion=f"Creó orden {order.codigo} ({payload.modo}) · {order.contraparte_nombre}",
-        detalles={"total": str(order.total), "items": len(items_data)},
+        detalles={
+            "total": str(order.total),
+            "items": len(items_data),
+            "condicion_pago": order.condicion_pago,
+            "cantidad_cuotas": order.cantidad_cuotas,
+            "porcentaje_pago_inicial": str(order.porcentaje_pago_inicial),
+        },
     )
 
     created_invoice: FiscalInvoice | None = None
-    if payload.facturar_inmediato:
+    created_delivery_note: DeliveryNote | None = None
+    should_invoice = True if payload.modo == "venta" else payload.facturar_inmediato
+    if should_invoice:
         created_invoice = _invoice_order_in_tx(
             db,
             tenant_id=tenant_id,
@@ -1724,17 +1771,31 @@ def create_order(
                 fecha_vencimiento=vencimiento,
                 numero_factura_proveedor=payload.numero_factura_proveedor,
                 numero_control_proveedor=payload.numero_control_proveedor,
+                receptor_direccion=payload.direccion_entrega,
                 campos_dinamicos=payload.campos_dinamicos,
             ),
             actor=actor,
         )
+        if payload.modo == "venta":
+            created_delivery_note = db.execute(
+                select(DeliveryNote)
+                .where(
+                    DeliveryNote.tenant_id == tenant_id,
+                    DeliveryNote.orden_id == order.id,
+                )
+                .order_by(DeliveryNote.created_at.desc())
+            ).scalars().first()
 
     db.commit()
+    db.expire(order)
     db.refresh(order)
     _dispatch_order_email(db, tenant_id, company, order)
     if created_invoice is not None:
         db.refresh(created_invoice)
         _dispatch_invoice_email(db, tenant_id, company, created_invoice)
+    if created_delivery_note is not None:
+        db.refresh(created_delivery_note)
+        _dispatch_delivery_note_email(db, tenant_id, company, created_delivery_note, cfg)
     return order
 
 
@@ -1848,6 +1909,10 @@ def _invoice_order_in_tx(
         total=order.total,
         saldo_pendiente=order.total,
         estado_pago="pendiente",
+        condicion_pago=order.condicion_pago,
+        cantidad_cuotas=order.cantidad_cuotas,
+        porcentaje_pago_inicial=order.porcentaje_pago_inicial,
+        monto_pago_inicial=order.monto_pago_inicial,
         items=order.items,
         campos_dinamicos=dyn_values,
         pie_legal=cfg.pie_legal,
@@ -1856,7 +1921,6 @@ def _invoice_order_in_tx(
     db.add(invoice)
     db.flush()
 
-    total_cogs = Decimal("0.00")
     for prod, _item, qty, price in loaded_products:
         if order.modo == "compra":
             prev_val = prod.stock_actual * prod.costo_unitario
@@ -1882,28 +1946,7 @@ def _invoice_order_in_tx(
                     creado_por=actor.id,
                 )
             )
-        else:
-            unit_cost = prod.costo_unitario
-            prod.stock_actual = _q3(prod.stock_actual - qty)
-            cost_val = _q2(qty * unit_cost)
-            total_cogs += cost_val
-            db.add(
-                InventoryMovement(
-                    tenant_id=tenant_id,
-                    empresa_id=emp_id,
-                    producto_id=prod.id,
-                    tipo="salida_venta",
-                    cantidad=qty,
-                    costo_unitario=unit_cost,
-                    valor_total=cost_val,
-                    stock_resultante=prod.stock_actual,
-                    referencia_tipo="factura",
-                    referencia_id=invoice.id,
-                    referencia_codigo=invoice.numero_factura,
-                    notas=f"Despacho venta {order.codigo} · {order.contraparte_nombre}",
-                    creado_por=actor.id,
-                )
-            )
+        # En ventas, el inventario y el costo de venta se rebajan al autorizar la nota de entrega.
 
     # Asientos contables automáticos según mapeo contable
     base_neta = _q2(invoice.subtotal_gravado + invoice.subtotal_exento)
@@ -2006,34 +2049,6 @@ def _invoice_order_in_tx(
             lines=sale_lines,
             actor=actor,
         )
-        if total_cogs > 0:
-            mapping_cogs = _get_mapping(db, tenant_id, emp_id, "costo_venta")
-            _post_journal(
-                db,
-                tenant_id=tenant_id,
-                empresa_id=emp_id,
-                fecha=emision,
-                proceso="costo_venta",
-                descripcion=f"Costo de venta y rebaja de inventario · {invoice.numero_factura}",
-                referencia_tipo="factura",
-                referencia_id=invoice.id,
-                referencia_codigo=invoice.numero_factura,
-                lines=[
-                    (
-                        mapping_cogs.cuenta_debe_id,
-                        f"Costo de ventas {invoice.numero_factura}",
-                        total_cogs,
-                        Decimal("0.00"),
-                    ),
-                    (
-                        mapping_cogs.cuenta_haber_id,
-                        f"Salida de inventario {invoice.numero_factura}",
-                        Decimal("0.00"),
-                        total_cogs,
-                    ),
-                ],
-                actor=actor,
-            )
 
     order.estado = "facturada"
     archived_doc = _archive_invoice_to_case(
@@ -2059,10 +2074,115 @@ def _invoice_order_in_tx(
             "numero_control": invoice.numero_control,
             "orden": order.codigo,
             "total": str(invoice.total),
+            "condicion_pago": invoice.condicion_pago,
             "archivada_en_categoria": (archived_doc.categoria_nombre if archived_doc else None),
         },
     )
+    if order.modo == "venta":
+        _create_auto_delivery_note_for_sale_in_tx(
+            db,
+            tenant_id=tenant_id,
+            order=order,
+            invoice=invoice,
+            cfg=cfg,
+            direccion_entrega=req.receptor_direccion.strip(),
+            actor=actor,
+        )
     return invoice
+
+
+def _create_auto_delivery_note_for_sale_in_tx(
+    db: Session,
+    *,
+    tenant_id: UUID,
+    order: TreasuryOrder,
+    invoice: FiscalInvoice,
+    cfg: FiscalConfig,
+    direccion_entrega: str,
+    actor: Actor,
+) -> DeliveryNote:
+    """Genera automáticamente la nota de entrega pendiente para una orden de venta."""
+    existing = db.execute(
+        select(DeliveryNote).where(
+            DeliveryNote.tenant_id == tenant_id,
+            DeliveryNote.orden_id == order.id,
+            DeliveryNote.estado.notin_(("anulada", "devuelta")),
+        )
+    ).scalars().first()
+    if existing is not None:
+        return existing
+
+    emp_id = order.empresa_id
+    numero = _next_delivery_note_number(db, tenant_id, emp_id)
+    items_out = [
+        {
+            "producto_id": item.get("producto_id"),
+            "sku": str(item.get("sku", "")),
+            "nombre": str(item.get("nombre", "")),
+            "unidad": str(item.get("unidad", "unidad")),
+            "cantidad": str(item.get("cantidad", "0")),
+            "observacion": "",
+        }
+        for item in (order.items or [])
+    ]
+    note = DeliveryNote(
+        tenant_id=tenant_id,
+        empresa_id=emp_id,
+        modo="venta",
+        numero_nota=numero,
+        orden_id=order.id,
+        factura_id=invoice.id,
+        caso_id=order.caso_id,
+        contraparte_nombre=order.contraparte_nombre,
+        contraparte_rif=order.contraparte_rif,
+        direccion_entrega=direccion_entrega,
+        transportista="",
+        recibido_por="",
+        fecha_emision=invoice.fecha_emision,
+        fecha_entrega=None,
+        estado="pendiente",
+        afecta_inventario=False,
+        requiere_autorizacion=True,
+        autorizada=False,
+        autorizado_por=None,
+        autorizado_por_nombre="",
+        autorizado_at=None,
+        items=items_out,
+        observaciones=(
+            f"Generada automáticamente desde orden {order.codigo} y factura "
+            f"{invoice.numero_factura}. "
+            "Pendiente de autorización para rebajar inventario."
+        ),
+        creado_por=actor.id,
+    )
+    db.add(note)
+    db.flush()
+
+    archived_doc = _archive_delivery_note_to_case(
+        db, tenant_id=tenant_id, note=note, cfg=cfg, actor=actor
+    )
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.nota_entrega_creada",
+        "nota_entrega",
+        entidad_id=note.id,
+        caso_id=note.caso_id,
+        documento_id=archived_doc.id if archived_doc else None,
+        descripcion=(
+            f"Generó automáticamente nota de entrega {note.numero_nota} para {order.codigo} "
+            "(pendiente de autorización)"
+        ),
+        detalles={
+            "auto_generada": True,
+            "requiere_autorizacion": True,
+            "afecta_inventario": False,
+            "orden_codigo": order.codigo,
+            "numero_factura": invoice.numero_factura,
+            "items": len(items_out),
+        },
+    )
+    return note
 
 
 def _archive_invoice_to_case(
@@ -2336,6 +2456,13 @@ def register_payment(
     banco_nombre = payload.banco_nombre.strip() or bank_acc.nombre
     prov_datos = (payload.proveedor_datos or "").strip() or None
 
+    inferred_cuota = payload.cuota_numero
+    if inferred_cuota is None and invoice.condicion_pago == "credito":
+        for tramo in invoice.plan_cuotas:
+            if tramo["estado"] != "pagada":
+                inferred_cuota = int(tramo["numero"])
+                break
+
     payment = PaymentRecord(
         tenant_id=tenant_id,
         empresa_id=emp_id,
@@ -2343,6 +2470,7 @@ def register_payment(
         factura_id=invoice.id,
         cuenta_banco_id=bank_acc.id,
         presupuesto_id=budget.id if budget else None,
+        cuota_numero=inferred_cuota,
         fecha_pago=fecha,
         monto=monto,
         metodo=payload.metodo,
@@ -2399,10 +2527,20 @@ def _serialize_payment(p: PaymentRecord) -> dict[str, Any]:
     contraparte = (
         (inv.emisor_nombre if inv.modo == "compra" else inv.receptor_nombre) if inv else ""
     )
+    etiqueta_cuota: str | None = None
+    if p.cuota_numero is not None:
+        if p.cuota_numero == 0:
+            etiqueta_cuota = "Pago inicial"
+        elif inv and inv.cantidad_cuotas > 0:
+            etiqueta_cuota = f"Cuota {p.cuota_numero} de {inv.cantidad_cuotas}"
+        else:
+            etiqueta_cuota = f"Cuota {p.cuota_numero}"
     return {
         "id": p.id,
         "tipo": p.tipo,
         "factura_id": p.factura_id,
+        "orden_id": inv.orden_id if inv else None,
+        "orden_codigo": inv.orden_codigo if inv else None,
         "numero_factura": inv.numero_factura if inv else "",
         "contraparte_nombre": p.proveedor_nombre or contraparte,
         "cuenta_banco_id": p.cuenta_banco_id,
@@ -2410,6 +2548,8 @@ def _serialize_payment(p: PaymentRecord) -> dict[str, Any]:
         "cuenta_banco_nombre": p.cuenta_banco.nombre if p.cuenta_banco else "",
         "presupuesto_id": p.presupuesto_id,
         "presupuesto_nombre": p.presupuesto.nombre if p.presupuesto else None,
+        "cuota_numero": p.cuota_numero,
+        "etiqueta_cuota": etiqueta_cuota,
         "fecha_pago": p.fecha_pago,
         "monto": p.monto,
         "metodo": p.metodo,
@@ -3488,6 +3628,29 @@ def create_delivery_note(
         )
     ).scalar_one()
 
+    if payload.orden_id is not None or payload.factura_id is not None:
+        dup_filters = []
+        if payload.orden_id is not None:
+            dup_filters.append(DeliveryNote.orden_id == payload.orden_id)
+        if payload.factura_id is not None:
+            dup_filters.append(DeliveryNote.factura_id == payload.factura_id)
+        existing_active = db.execute(
+            select(DeliveryNote).where(
+                DeliveryNote.tenant_id == tenant_id,
+                DeliveryNote.empresa_id == emp_id,
+                DeliveryNote.estado.notin_(("anulada", "devuelta")),
+                or_(*dup_filters),
+            )
+        ).scalars().first()
+        if existing_active is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Ya existe la nota de entrega activa {existing_active.numero_nota} "
+                    "asociada a esta orden o factura"
+                ),
+            )
+
     numero = _next_delivery_note_number(db, tenant_id, emp_id)
     fecha_emision = payload.fecha_emision or date.today()
     items_out: list[dict[str, Any]] = []
@@ -3587,6 +3750,8 @@ def create_delivery_note(
         ),
         estado=payload.estado,
         afecta_inventario=payload.afecta_inventario,
+        requiere_autorizacion=False,
+        autorizada=True,
         items=items_out,
         observaciones=(payload.observaciones or "").strip() or None,
         creado_por=actor.id,
@@ -3744,10 +3909,14 @@ def _process_delivery_note_return(
     fecha_dev = payload.fecha_entrega or date.today()
     motivo = (payload.motivo_devolucion or "").strip()
 
-    # 1. Devolver productos al inventario (si la nota o su factura afectó stock)
+    # 1. Devolver productos al inventario solo si realmente hubo rebaja previa de stock
     returned_qty = Decimal("0.000")
     returned_stock_val = Decimal("0.00")
-    should_restore_stock = bool(note.afecta_inventario or note.factura_id is not None)
+    should_restore_stock = (
+        bool(note.afecta_inventario)
+        if note.requiere_autorizacion
+        else bool(note.afecta_inventario or note.factura_id is not None)
+    )
     if should_restore_stock:
         for raw_item in note.items or []:
             prod_id_raw = raw_item.get("producto_id")
@@ -4160,11 +4329,215 @@ def _process_delivery_note_return(
     }
 
 
+def authorize_delivery_note(
+    db: Session,
+    tenant_id: UUID,
+    note_id: UUID,
+    payload: DeliveryNoteAuthorizeRequest,
+    actor: Actor,
+) -> DeliveryNote:
+    """Autoriza una nota de entrega (rol habilitado) y rebaja el inventario en ese instante."""
+    note = db.execute(
+        select(DeliveryNote)
+        .where(DeliveryNote.tenant_id == tenant_id, DeliveryNote.id == note_id)
+        .with_for_update(of=DeliveryNote)
+    ).scalar_one_or_none()
+    if note is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Nota de entrega no encontrada"
+        )
+
+    actor_branch_emp = getattr(actor, "sucursal_empresa_id", None)
+    if actor_branch_emp is not None and actor_branch_emp != note.empresa_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Su perfil de sucursal no está autorizado para despachos de esta empresa",
+        )
+
+    if note.estado in ("devuelta", "anulada"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No se puede autorizar una nota de entrega anulada o devuelta",
+        )
+    if note.autorizada or note.afecta_inventario:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La nota de entrega ya fue autorizada y el inventario ya fue actualizado",
+        )
+
+    emp_id = note.empresa_id
+    ensure_defaults(db, tenant_id, emp_id)
+    fecha_auth = date.today()
+    total_stock_val = Decimal("0.00")
+    loaded_items: list[tuple[Product, Decimal]] = []
+
+    for raw_item in note.items or []:
+        prod_id_raw = raw_item.get("producto_id")
+        if not prod_id_raw:
+            continue
+        prod = _get_product_or_404(db, tenant_id, UUID(str(prod_id_raw)), empresa_id=emp_id)
+        qty = _q3(Decimal(str(raw_item.get("cantidad", "0"))))
+        if qty <= 0:
+            continue
+        if note.modo == "venta" and prod.stock_actual < qty:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Stock insuficiente para «{prod.nombre}» ({prod.sku}): "
+                    f"disponible {prod.stock_actual}, solicitado {qty}"
+                ),
+            )
+        loaded_items.append((prod, qty))
+
+    for prod, qty in loaded_items:
+        unit_cost = prod.costo_unitario
+        val = _q2(qty * unit_cost)
+        total_stock_val += val
+        if note.modo == "venta":
+            prod.stock_actual = _q3(prod.stock_actual - qty)
+            mov_tipo = "salida_venta"
+        else:
+            prod.stock_actual = _q3(prod.stock_actual + qty)
+            mov_tipo = "entrada_compra"
+        db.add(
+            InventoryMovement(
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                producto_id=prod.id,
+                tipo=mov_tipo,
+                cantidad=qty,
+                costo_unitario=unit_cost,
+                valor_total=val,
+                stock_resultante=prod.stock_actual,
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                notas=f"Despacho autorizado {note.numero_nota} · {note.contraparte_nombre}",
+                creado_por=actor.id,
+            )
+        )
+
+    if total_stock_val > 0:
+        if note.modo == "venta" and note.factura_id is not None:
+            mapping_cogs = _get_mapping(db, tenant_id, emp_id, "costo_venta")
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                fecha=fecha_auth,
+                proceso="costo_venta",
+                descripcion=(
+                    f"Costo de venta y rebaja de inventario por autorización · {note.numero_nota}"
+                ),
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                lines=[
+                    (
+                        mapping_cogs.cuenta_debe_id,
+                        f"Costo de ventas {note.numero_nota}",
+                        total_stock_val,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_cogs.cuenta_haber_id,
+                        f"Salida de inventario {note.numero_nota}",
+                        Decimal("0.00"),
+                        total_stock_val,
+                    ),
+                ],
+                actor=actor,
+            )
+        else:
+            mapping_inv = _get_mapping(db, tenant_id, emp_id, "ajuste_inventario")
+            entry_lines = (
+                [
+                    (
+                        mapping_inv.cuenta_haber_id,
+                        f"Despacho autorizado {note.numero_nota}",
+                        total_stock_val,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_inv.cuenta_debe_id,
+                        f"Salida inventario {note.numero_nota}",
+                        Decimal("0.00"),
+                        total_stock_val,
+                    ),
+                ]
+                if note.modo == "venta"
+                else [
+                    (
+                        mapping_inv.cuenta_debe_id,
+                        f"Recepción autorizada {note.numero_nota}",
+                        total_stock_val,
+                        Decimal("0.00"),
+                    ),
+                    (
+                        mapping_inv.cuenta_haber_id,
+                        f"Contrapartida {note.numero_nota}",
+                        Decimal("0.00"),
+                        total_stock_val,
+                    ),
+                ]
+            )
+            _post_journal(
+                db,
+                tenant_id=tenant_id,
+                empresa_id=emp_id,
+                fecha=fecha_auth,
+                proceso="nota_entrega",
+                descripcion=f"Rebaja de inventario por autorización de nota {note.numero_nota}",
+                referencia_tipo="nota_entrega",
+                referencia_id=note.id,
+                referencia_codigo=note.numero_nota,
+                lines=entry_lines,
+                actor=actor,
+            )
+
+    note.autorizada = True
+    note.autorizado_por = actor.id
+    note.autorizado_por_nombre = getattr(actor, "full_name", "") or getattr(actor, "email", "")
+    note.autorizado_at = datetime.now(UTC)
+    note.afecta_inventario = True
+    if note.estado == "pendiente":
+        note.estado = "en_transito"
+    if payload.transportista is not None:
+        note.transportista = payload.transportista.strip()
+    if payload.observaciones is not None and payload.observaciones.strip():
+        base_obs = (note.observaciones or "").strip()
+        extra = payload.observaciones.strip()
+        note.observaciones = f"{base_obs} | Autorización: {extra}" if base_obs else extra
+
+    audit.record_by(
+        db,
+        actor,
+        "tesoreria.nota_entrega_autorizada",
+        "nota_entrega",
+        entidad_id=note.id,
+        caso_id=note.caso_id,
+        descripcion=(
+            f"Autorizó nota de entrega {note.numero_nota} y rebajó inventario "
+            f"({len(loaded_items)} ítem(s))"
+        ),
+        detalles={
+            "autorizado_por": note.autorizado_por_nombre,
+            "valor_inventario": str(total_stock_val),
+            "estado": note.estado,
+        },
+    )
+    db.commit()
+    db.refresh(note)
+    return note
+
+
 def update_delivery_note(
     db: Session, tenant_id: UUID, note_id: UUID, payload: DeliveryNoteUpdate, actor: Actor
 ) -> DeliveryNote:
     note = db.execute(
-        select(DeliveryNote).where(DeliveryNote.tenant_id == tenant_id, DeliveryNote.id == note_id)
+        select(DeliveryNote)
+        .where(DeliveryNote.tenant_id == tenant_id, DeliveryNote.id == note_id)
+        .with_for_update(of=DeliveryNote)
     ).scalar_one_or_none()
     if note is None:
         raise HTTPException(
@@ -4182,6 +4555,18 @@ def update_delivery_note(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No se puede registrar una devolución sobre una nota anulada",
+            )
+        if (
+            note.requiere_autorizacion
+            and not note.autorizada
+            and payload.estado in ("en_transito", "entregada")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "La nota de entrega debe ser autorizada por un rol habilitado "
+                    "antes de despachar o confirmar la entrega"
+                ),
             )
 
     return_details: dict[str, Any] | None = None

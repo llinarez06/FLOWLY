@@ -289,6 +289,9 @@ class OrderItemInput(BaseModel):
     aplica_iva: bool | None = None
 
 
+PaymentCondition = Literal["contado", "credito"]
+
+
 class OrderCreate(BaseModel):
     modo: TreasuryMode
     caso_id: UUID | None = None
@@ -300,6 +303,12 @@ class OrderCreate(BaseModel):
     items: list[OrderItemInput] = Field(min_length=1)
     notas: str | None = None
     facturar_inmediato: bool = False
+    condicion_pago: PaymentCondition = "contado"
+    cantidad_cuotas: int = Field(default=0, ge=0, le=60)
+    porcentaje_pago_inicial: Decimal = Field(
+        default=Decimal("0"), ge=Decimal("0"), lt=Decimal("100")
+    )
+    direccion_entrega: str = ""
     numero_factura_proveedor: str | None = Field(default=None, max_length=64)
     numero_control_proveedor: str | None = Field(default=None, max_length=64)
     campos_dinamicos: dict[str, Any] = Field(default_factory=dict)
@@ -331,6 +340,18 @@ class OrderRead(BaseModel):
     monto_exento: Decimal
     monto_iva: Decimal
     total: Decimal
+    condicion_pago: str = "contado"
+    cantidad_cuotas: int = 0
+    porcentaje_pago_inicial: Decimal = Decimal("0.00")
+    monto_pago_inicial: Decimal = Decimal("0.00")
+    factura_id: UUID | None = None
+    numero_factura: str | None = None
+    factura_estado_pago: str | None = None
+    factura_saldo_pendiente: Decimal | None = None
+    nota_entrega_id: UUID | None = None
+    numero_nota_entrega: str | None = None
+    nota_entrega_estado: str | None = None
+    nota_entrega_autorizada: bool | None = None
     items: list[dict[str, Any]]
     notas: str | None
     created_at: datetime
@@ -338,12 +359,23 @@ class OrderRead(BaseModel):
 
 
 # --- Facturación fiscal & CxP/CxC --------------------------------------------
+class CreditInstallmentRead(BaseModel):
+    numero: int
+    etiqueta: str
+    fecha_vencimiento: date
+    monto: Decimal
+    monto_pagado: Decimal
+    saldo_pendiente: Decimal
+    estado: Literal["pendiente", "parcial", "pagada"]
+
+
 class InvoiceRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
     modo: str
     orden_id: UUID | None
+    orden_codigo: str | None = None
     caso_id: UUID | None
     numero_factura: str
     numero_control: str
@@ -363,6 +395,15 @@ class InvoiceRead(BaseModel):
     total: Decimal
     saldo_pendiente: Decimal
     estado_pago: str
+    condicion_pago: str = "contado"
+    cantidad_cuotas: int = 0
+    porcentaje_pago_inicial: Decimal = Decimal("0.00")
+    monto_pago_inicial: Decimal = Decimal("0.00")
+    plan_cuotas: list[CreditInstallmentRead] = Field(default_factory=list)
+    nota_entrega_id: UUID | None = None
+    nota_entrega_numero: str | None = None
+    nota_entrega_estado: str | None = None
+    nota_entrega_autorizada: bool | None = None
     items: list[dict[str, Any]]
     campos_dinamicos: dict[str, Any]
     pie_legal: str
@@ -376,6 +417,7 @@ class PaymentCreate(BaseModel):
     factura_id: UUID
     cuenta_banco_id: UUID
     presupuesto_id: UUID | None = None
+    cuota_numero: int | None = Field(default=None, ge=0)
     fecha_pago: date | None = None
     monto: Decimal = Field(gt=Decimal("0"))
     metodo: PaymentMethod = "transferencia"
@@ -391,6 +433,8 @@ class PaymentRead(BaseModel):
     id: UUID
     tipo: str
     factura_id: UUID
+    orden_id: UUID | None = None
+    orden_codigo: str | None = None
     numero_factura: str
     contraparte_nombre: str
     cuenta_banco_id: UUID
@@ -398,6 +442,8 @@ class PaymentRead(BaseModel):
     cuenta_banco_nombre: str
     presupuesto_id: UUID | None = None
     presupuesto_nombre: str | None = None
+    cuota_numero: int | None = None
+    etiqueta_cuota: str | None = None
     fecha_pago: date
     monto: Decimal
     metodo: str
@@ -663,6 +709,11 @@ class DeliveryNoteUpdate(BaseModel):
     motivo_devolucion: str | None = Field(default=None, max_length=500)
 
 
+class DeliveryNoteAuthorizeRequest(BaseModel):
+    transportista: str | None = Field(default=None, max_length=160)
+    observaciones: str | None = None
+
+
 class DeliveryNoteRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -670,7 +721,9 @@ class DeliveryNoteRead(BaseModel):
     modo: str
     numero_nota: str
     orden_id: UUID | None
+    orden_codigo: str | None = None
     factura_id: UUID | None
+    numero_factura: str | None = None
     caso_id: UUID | None
     contraparte_nombre: str
     contraparte_rif: str
@@ -681,6 +734,11 @@ class DeliveryNoteRead(BaseModel):
     fecha_entrega: date | None
     estado: str
     afecta_inventario: bool
+    requiere_autorizacion: bool = False
+    autorizada: bool = True
+    autorizado_por: UUID | None = None
+    autorizado_por_nombre: str = ""
+    autorizado_at: datetime | None = None
     items: list[dict[str, Any]]
     observaciones: str | None
     documento_id: UUID | None = None

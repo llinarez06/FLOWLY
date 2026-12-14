@@ -36,6 +36,7 @@ from app.modules.treasury.schemas import (
     CompanyCreate,
     CompanyRead,
     CompanyUpdate,
+    DeliveryNoteAuthorizeRequest,
     DeliveryNoteCreate,
     DeliveryNoteRead,
     DeliveryNoteUpdate,
@@ -589,6 +590,22 @@ def create_delivery_note(
 ) -> DeliveryNote:
     return service.create_delivery_note(
         db, current.tenant_id, payload, current, empresa_id=empresa_id
+    )
+
+
+@router.post("/delivery-notes/{note_id}/authorize", response_model=DeliveryNoteRead)
+def authorize_delivery_note(
+    note_id: UUID,
+    payload: DeliveryNoteAuthorizeRequest | None = None,
+    current: CurrentUser = Depends(require_permission("pagos", "autorizar_entrega")),
+    db: Session = Depends(get_db),
+) -> DeliveryNote:
+    return service.authorize_delivery_note(
+        db,
+        current.tenant_id,
+        note_id,
+        payload or DeliveryNoteAuthorizeRequest(),
+        current,
     )
 
 

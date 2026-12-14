@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from decimal import Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any
 from uuid import UUID
 
@@ -370,6 +370,14 @@ class TreasuryOrder(Base):
     )
     monto_iva: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("0"))
     total: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=Decimal("0"))
+    condicion_pago: Mapped[str] = mapped_column(String(16), nullable=False, default="contado")
+    cantidad_cuotas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    porcentaje_pago_inicial: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0")
+    )
+    monto_pago_inicial: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0")
+    )
     items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     notas: Mapped[str | None] = mapped_column(Text, nullable=True)
     creado_por: Mapped[UUID | None] = mapped_column(
@@ -381,6 +389,160 @@ class TreasuryOrder(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
+
+    facturas_rel: Mapped[list[FiscalInvoice]] = relationship(
+        foreign_keys="FiscalInvoice.orden_id", viewonly=True, lazy="selectin"
+    )
+    notas_entrega_rel: Mapped[list[DeliveryNote]] = relationship(
+        foreign_keys="DeliveryNote.orden_id", viewonly=True, lazy="selectin"
+    )
+
+    def _active_invoice(self) -> FiscalInvoice | None:
+        if not self.facturas_rel:
+            return None
+        for inv in reversed(self.facturas_rel):
+            if inv.estado_pago != "anulada":
+                return inv
+        return self.facturas_rel[-1]
+
+    def _active_delivery_note(self) -> DeliveryNote | None:
+        if not self.notas_entrega_rel:
+            return None
+        for note in reversed(self.notas_entrega_rel):
+            if note.estado not in ("anulada", "devuelta"):
+                return note
+        return self.notas_entrega_rel[-1]
+
+    @property
+    def factura_id(self) -> UUID | None:
+        inv = self._active_invoice()
+        return inv.id if inv else None
+
+    @property
+    def numero_factura(self) -> str | None:
+        inv = self._active_invoice()
+        return inv.numero_factura if inv else None
+
+    @property
+    def factura_estado_pago(self) -> str | None:
+        inv = self._active_invoice()
+        return inv.estado_pago if inv else None
+
+    @property
+    def factura_saldo_pendiente(self) -> Decimal | None:
+        inv = self._active_invoice()
+        return inv.saldo_pendiente if inv else None
+
+    @property
+    def nota_entrega_id(self) -> UUID | None:
+        note = self._active_delivery_note()
+        return note.id if note else None
+
+    @property
+    def numero_nota_entrega(self) -> str | None:
+        note = self._active_delivery_note()
+        return note.numero_nota if note else None
+
+    @property
+    def nota_entrega_estado(self) -> str | None:
+        note = self._active_delivery_note()
+        return note.estado if note else None
+
+    @property
+    def nota_entrega_autorizada(self) -> bool | None:
+        note = self._active_delivery_note()
+        return note.autorizada if note else None
+
+
+def build_credit_schedule(
+    *,
+    total: Decimal,
+    saldo_pendiente: Decimal,
+    estado_pago: str,
+    condicion_pago: str,
+    porcentaje_pago_inicial: Decimal,
+    monto_pago_inicial: Decimal,
+    cantidad_cuotas: int,
+    fecha_emision: date,
+    fecha_vencimiento: date | None,
+) -> list[dict[str, Any]]:
+    """Cronograma FIFO determinístico de pago inicial y cuotas para una factura a crédito."""
+    if condicion_pago != "credito" or cantidad_cuotas <= 0:
+        return []
+
+    q2 = Decimal("0.01")
+    total_q = total.quantize(q2, rounding=ROUND_HALF_UP)
+    saldo_q = saldo_pendiente.quantize(q2, rounding=ROUND_HALF_UP)
+    paid_remaining = (
+        Decimal("0.00")
+        if estado_pago == "anulada"
+        else max(Decimal("0.00"), (total_q - saldo_q).quantize(q2, rounding=ROUND_HALF_UP))
+    )
+
+    inicial = monto_pago_inicial.quantize(q2, rounding=ROUND_HALF_UP)
+    if inicial <= 0 and porcentaje_pago_inicial > 0:
+        inicial = (total_q * porcentaje_pago_inicial / Decimal("100")).quantize(
+            q2, rounding=ROUND_HALF_UP
+        )
+    inicial = min(inicial, total_q)
+    financed = max(Decimal("0.00"), (total_q - inicial).quantize(q2, rounding=ROUND_HALF_UP))
+
+    tranches: list[tuple[int, str, date, Decimal]] = []
+    if inicial > 0:
+        pct_norm = porcentaje_pago_inicial.normalize()
+        pct_str = "0" if pct_norm == 0 else format(pct_norm, "f")
+        tranches.append((0, f"Pago inicial ({pct_str}%)", fecha_emision, inicial))
+
+    base_installment = (financed / Decimal(cantidad_cuotas)).quantize(q2, rounding=ROUND_DOWN)
+    total_days = (
+        (fecha_vencimiento - fecha_emision).days
+        if fecha_vencimiento is not None and fecha_vencimiento > fecha_emision
+        else 30 * cantidad_cuotas
+    )
+    for idx in range(1, cantidad_cuotas + 1):
+        if idx < cantidad_cuotas:
+            amount = base_installment
+        else:
+            amount = max(
+                Decimal("0.00"),
+                (financed - base_installment * Decimal(cantidad_cuotas - 1)).quantize(
+                    q2, rounding=ROUND_HALF_UP
+                ),
+            )
+        if fecha_vencimiento is not None and total_days >= cantidad_cuotas:
+            offset_days = max(1, round(total_days * idx / cantidad_cuotas))
+        else:
+            offset_days = 30 * idx
+        due = fecha_emision + timedelta(days=offset_days)
+        tranches.append((idx, f"Cuota {idx} de {cantidad_cuotas}", due, amount))
+
+    schedule: list[dict[str, Any]] = []
+    for num, label, due, amount in tranches:
+        covered = min(paid_remaining, amount).quantize(q2, rounding=ROUND_HALF_UP)
+        pending = max(Decimal("0.00"), (amount - covered).quantize(q2, rounding=ROUND_HALF_UP))
+        paid_remaining = max(
+            Decimal("0.00"), (paid_remaining - covered).quantize(q2, rounding=ROUND_HALF_UP)
+        )
+        if estado_pago == "anulada":
+            tranche_status = "pendiente"
+        elif pending == Decimal("0.00"):
+            tranche_status = "pagada"
+        elif covered > Decimal("0.00"):
+            tranche_status = "parcial"
+        else:
+            tranche_status = "pendiente"
+        schedule.append(
+            {
+                "numero": num,
+                "etiqueta": label,
+                "fecha_vencimiento": due,
+                "monto": amount,
+                "monto_pagado": covered,
+                "saldo_pendiente": pending,
+                "estado": tranche_status,
+            }
+        )
+    return schedule
 
 
 class FiscalInvoice(Base):
@@ -430,6 +592,14 @@ class FiscalInvoice(Base):
         Numeric(14, 2), nullable=False, default=Decimal("0")
     )
     estado_pago: Mapped[str] = mapped_column(String(20), nullable=False, default="pendiente")
+    condicion_pago: Mapped[str] = mapped_column(String(16), nullable=False, default="contado")
+    cantidad_cuotas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    porcentaje_pago_inicial: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0")
+    )
+    monto_pago_inicial: Mapped[Decimal] = mapped_column(
+        Numeric(14, 2), nullable=False, default=Decimal("0")
+    )
     items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     campos_dinamicos: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     pie_legal: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -449,12 +619,64 @@ class FiscalInvoice(Base):
     )
 
     documento: Mapped[Document | None] = relationship(lazy="joined")
+    orden: Mapped[TreasuryOrder | None] = relationship(
+        foreign_keys=[orden_id], viewonly=True, lazy="joined"
+    )
+    notas_entrega_rel: Mapped[list[DeliveryNote]] = relationship(
+        foreign_keys="DeliveryNote.factura_id", viewonly=True, lazy="selectin"
+    )
 
     @property
     def documento_categoria_nombre(self) -> str | None:
         if self.documento and self.documento.categoria:
             return self.documento.categoria.nombre
         return None
+
+    @property
+    def orden_codigo(self) -> str | None:
+        return self.orden.codigo if self.orden else None
+
+    @property
+    def plan_cuotas(self) -> list[dict[str, Any]]:
+        return build_credit_schedule(
+            total=self.total,
+            saldo_pendiente=self.saldo_pendiente,
+            estado_pago=self.estado_pago,
+            condicion_pago=self.condicion_pago,
+            porcentaje_pago_inicial=self.porcentaje_pago_inicial,
+            monto_pago_inicial=self.monto_pago_inicial,
+            cantidad_cuotas=self.cantidad_cuotas,
+            fecha_emision=self.fecha_emision,
+            fecha_vencimiento=self.fecha_vencimiento,
+        )
+
+    def _active_delivery_note(self) -> DeliveryNote | None:
+        if not self.notas_entrega_rel:
+            return None
+        for note in reversed(self.notas_entrega_rel):
+            if note.estado not in ("anulada", "devuelta"):
+                return note
+        return self.notas_entrega_rel[-1]
+
+    @property
+    def nota_entrega_id(self) -> UUID | None:
+        note = self._active_delivery_note()
+        return note.id if note else None
+
+    @property
+    def nota_entrega_numero(self) -> str | None:
+        note = self._active_delivery_note()
+        return note.numero_nota if note else None
+
+    @property
+    def nota_entrega_estado(self) -> str | None:
+        note = self._active_delivery_note()
+        return note.estado if note else None
+
+    @property
+    def nota_entrega_autorizada(self) -> bool | None:
+        note = self._active_delivery_note()
+        return note.autorizada if note else None
 
 
 class JournalEntry(Base):
@@ -581,6 +803,7 @@ class PaymentRecord(Base):
         ForeignKey("tesoreria_presupuestos.id", ondelete="SET NULL"),
         nullable=True,
     )
+    cuota_numero: Mapped[int | None] = mapped_column(Integer, nullable=True)
     creado_por: Mapped[UUID | None] = mapped_column(
         PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -791,6 +1014,13 @@ class DeliveryNote(Base):
     fecha_entrega: Mapped[date | None] = mapped_column(Date, nullable=True)
     estado: Mapped[str] = mapped_column(String(20), nullable=False, default="pendiente")
     afecta_inventario: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    requiere_autorizacion: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    autorizada: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    autorizado_por: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    autorizado_por_nombre: Mapped[str] = mapped_column(String(160), nullable=False, default="")
+    autorizado_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     observaciones: Mapped[str | None] = mapped_column(Text, nullable=True)
     documento_id: Mapped[UUID | None] = mapped_column(
@@ -807,9 +1037,23 @@ class DeliveryNote(Base):
     )
 
     documento: Mapped[Document | None] = relationship(lazy="joined")
+    orden_rel: Mapped[TreasuryOrder | None] = relationship(
+        foreign_keys=[orden_id], viewonly=True, lazy="joined"
+    )
+    factura_rel: Mapped[FiscalInvoice | None] = relationship(
+        foreign_keys=[factura_id], viewonly=True, lazy="joined"
+    )
 
     @property
     def documento_categoria_nombre(self) -> str | None:
         if self.documento and self.documento.categoria:
             return self.documento.categoria.nombre
         return None
+
+    @property
+    def orden_codigo(self) -> str | None:
+        return self.orden_rel.codigo if self.orden_rel else None
+
+    @property
+    def numero_factura(self) -> str | None:
+        return self.factura_rel.numero_factura if self.factura_rel else None

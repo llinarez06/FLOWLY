@@ -84,7 +84,7 @@ CATALOG: tuple[ModulePermissions, ...] = (
     ModulePermissions(
         "pagos",
         "Pagos y tesorería",
-        (*CRUD_ACTIONS, "aprobar", "conciliar"),
+        (*CRUD_ACTIONS, "aprobar", "conciliar", "autorizar_entrega"),
         ANALISIS,
         "Órdenes, facturación fiscal, CxP/CxC, bancos, inventario, contabilidad y Empresas.",
     ),

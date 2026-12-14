@@ -167,13 +167,36 @@ export const useAuth = create<AuthState>()(
       async changePassword(currentPassword, newPassword) {
         const at = get().accessToken;
         if (!at) throw new Error('Sesión no válida. Inicia sesión de nuevo.');
-        const resp = await fetch(`${BASE_URL}/auth/change-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${at}` },
-          body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
-        });
+
+        const sendChange = (token: string) =>
+          fetch(`${BASE_URL}/auth/change-password`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              current_password: currentPassword,
+              new_password: newPassword,
+            }),
+          });
+
+        let resp = await sendChange(at);
+        let body: Record<string, unknown> = {};
         if (!resp.ok) {
-          const body = await resp.json().catch(() => ({}));
+          body = await resp.json().catch(() => ({}));
+          const detail = body.detail;
+          const isExpiredToken =
+            resp.status === 401 &&
+            (detail === 'Token inválido' ||
+              (typeof detail === 'string' && detail.startsWith('Sesión expirada')));
+          if (isExpiredToken && get().refreshToken) {
+            const ok = await get().silentRefresh();
+            const refreshedAt = get().accessToken;
+            if (ok && refreshedAt) {
+              resp = await sendChange(refreshedAt);
+              body = resp.ok ? {} : await resp.json().catch(() => ({}));
+            }
+          }
+        }
+        if (!resp.ok) {
           const detail = body.detail;
           throw new Error(
             typeof detail === 'string' ? detail : 'No se pudo cambiar la contraseña',
@@ -190,6 +213,7 @@ export const useAuth = create<AuthState>()(
         } else {
           set({ mustChangePassword: false });
         }
+        await get().loadMe();
       },
     }),
     {

@@ -18,7 +18,7 @@ from uuid import UUID
 
 from fastapi import HTTPException, status
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, noload
 
 from app.core.config import settings
 from app.core.database import set_current_tenant
@@ -73,8 +73,9 @@ def _bump_failed(db: Session, user: User, *, origen: str) -> bool:
     """Count a failed attempt atomically (FOR UPDATE). Returns True when locked now."""
     locked_user = db.execute(
         select(User)
+        .options(noload(User.sucursal))
         .where(User.id == user.id, User.tenant_id == user.tenant_id)
-        .with_for_update()
+        .with_for_update(of=User)
     ).scalar_one()
     locked_user.failed_login_attempts += 1
     locked_now = False
@@ -200,8 +201,9 @@ def refresh(db: Session, *, refresh_token: str) -> tuple[str, str, int, bool]:
     if ttl > 0 and not claim_token_revocation(payload["jti"], ttl):
         locked_user = db.execute(
             select(User)
+            .options(noload(User.sucursal))
             .where(User.id == user.id, User.tenant_id == tenant_id)
-            .with_for_update()
+            .with_for_update(of=User)
         ).scalar_one_or_none()
         if locked_user is not None and payload.get("ver") == locked_user.token_version:
             locked_user.token_version += 1

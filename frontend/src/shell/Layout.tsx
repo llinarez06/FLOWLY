@@ -64,26 +64,9 @@ export function Layout() {
   const logout = useAuth((s) => s.logout);
   const navigate = useNavigate();
   const location = useLocation();
-  // Por defecto el menú es una barra de íconos que se expande al pasar el mouse.
-  // El botón del borde lo fija abierto (preferencia guardada en el navegador).
-  const [pinned, setPinned] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem('gdd.sidebar.pinned') === '1';
-    } catch {
-      return false;
-    }
-  });
+  // Por defecto el menú es una barra de íconos que se expande al pasar el mouse o enfocarlo.
   const [peek, setPeek] = useState(false);
   const peekTimer = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('gdd.sidebar.pinned', pinned ? '1' : '0');
-    } catch {
-      // almacenamiento no disponible: la preferencia dura solo esta sesión
-    }
-  }, [pinned]);
 
   useEffect(() => () => window.clearTimeout(peekTimer.current), []);
 
@@ -100,31 +83,25 @@ export function Layout() {
     window.matchMedia('(hover: hover) and (min-width: 901px)').matches;
 
   function onSidebarEnter() {
-    if (!pinned && canHover()) schedulePeek(true, 120);
+    if (canHover()) schedulePeek(true, 120);
   }
 
   function onSidebarLeave() {
-    if (!pinned) schedulePeek(false, 240);
+    schedulePeek(false, 240);
   }
 
   // Navegación con teclado: el menú se abre mientras el foco esté dentro.
   function onSidebarFocus() {
-    if (!pinned) schedulePeek(true, 0);
+    schedulePeek(true, 0);
   }
 
   function onSidebarBlur(e: FocusEvent<HTMLElement>) {
-    if (!pinned && !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
       schedulePeek(false, 0);
     }
   }
 
-  function togglePinned() {
-    window.clearTimeout(peekTimer.current);
-    setPeek(false);
-    setPinned((current) => !current);
-  }
-
-  const collapsed = !pinned && !peek;
+  const collapsed = !peek;
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -200,7 +177,7 @@ export function Layout() {
 
   return (
     <div
-      className={`layout${pinned ? '' : ' rail'}${peek ? ' peek' : ''}${collapsed ? ' collapsed' : ''}${mobileOpen ? ' nav-open' : ''}`}
+      className={`layout rail${peek ? ' peek' : ''}${collapsed ? ' collapsed' : ''}${mobileOpen ? ' nav-open' : ''}`}
     >
       <div className="nav-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />
       <aside
@@ -211,17 +188,6 @@ export function Layout() {
         onFocus={onSidebarFocus}
         onBlur={onSidebarBlur}
       >
-        <button
-          type="button"
-          className="sidebar-toggle"
-          onClick={togglePinned}
-          aria-label={pinned ? 'Mostrar el menú solo al pasar el mouse' : 'Fijar el menú abierto'}
-          aria-pressed={pinned}
-          title={pinned ? 'Mostrar el menú solo al pasar el mouse' : 'Fijar el menú abierto'}
-        >
-          <Icon name={pinned ? 'chevron-left' : 'chevron-right'} size={15} />
-        </button>
-
         <div className="brand">
           <FlowlyMark size={36} />
           <FlowlyWordmark subtitle="Gestión y tesorería" />

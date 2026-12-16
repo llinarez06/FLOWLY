@@ -432,7 +432,7 @@ textarea::placeholder {
     linear-gradient(180deg, #132334 0%, #0e1a28 100%);
   width: auto;
   min-width: 0;
-  margin: 10px 6px 10px 10px;
+  margin: 10px 8px 10px 10px;
   border-radius: 20px;
   background: var(--sb-bg);
   border: 1px solid rgba(45, 212, 191, 0.15);
@@ -453,31 +453,6 @@ textarea::placeholder {
     padding var(--dur-slow) var(--ease-out),
     transform var(--dur-slow) var(--ease-out),
     box-shadow var(--dur) var(--ease-out);
-}
-
-.sidebar-toggle {
-  position: absolute;
-  top: 66px;
-  right: -13px;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1.5px solid rgba(255, 255, 255, 0.18);
-  background: #15273a;
-  color: #cbd5e1;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.35);
-  display: grid;
-  place-items: center;
-  z-index: 30;
-}
-
-.sidebar-toggle:hover:not(:disabled) {
-  color: #ffffff;
-  border-color: #2dd4bf;
-  background: var(--accent);
-  box-shadow: 0 6px 16px rgba(13, 148, 136, 0.45);
-  transform: scale(1.08);
 }
 
 .sidebar .brand {
@@ -3422,10 +3397,6 @@ table.data .cell-sub {
 
   .layout.nav-open .sidebar {
     transform: none;
-  }
-
-  .sidebar-toggle {
-    display: none;
   }
 
   .nav-backdrop {

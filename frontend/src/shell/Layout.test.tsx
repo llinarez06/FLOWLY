@@ -19,7 +19,9 @@ function renderLayout() {
 
 describe('Layout sidebar', () => {
   beforeEach(() => {
-    window.localStorage.clear();
+    if (typeof window.localStorage?.clear === 'function') {
+      window.localStorage.clear();
+    }
     useAuth.setState({
       accessToken: 'test-token',
       refreshToken: null,
@@ -76,19 +78,9 @@ describe('Layout sidebar', () => {
     }
   });
 
-  it('fija y desfija el menú desde el botón lateral', () => {
+  it('no renderiza botón flotante en el borde del sidebar', () => {
     const { container } = renderLayout();
-    const layout = container.querySelector('.layout')!;
-    const toggle = container.querySelector('button.sidebar-toggle')!;
-
-    fireEvent.click(toggle);
-    expect(layout).not.toHaveClass('rail');
-    expect(layout).not.toHaveClass('collapsed');
-    expect(window.localStorage.getItem('gdd.sidebar.pinned')).toBe('1');
-
-    fireEvent.click(toggle);
-    expect(layout).toHaveClass('rail', 'collapsed');
-    expect(window.localStorage.getItem('gdd.sidebar.pinned')).toBe('0');
+    expect(container.querySelector('.sidebar-toggle')).toBeNull();
   });
 
   it('expande con foco de teclado y colapsa al salir del sidebar', () => {
